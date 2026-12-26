@@ -2,7 +2,9 @@
 
 **Your desktop, whispered.** A small music pill, a panel, a dock and a few quiet tools for Windows 11, in one portable exe.
 
-![Suttogás](docs/logo.jpg)
+[![Watch the Suttogás promo video](docs/promo.jpg)](https://youtu.be/OZ_5PoPryhk)
+
+**[▶ Watch the promo video](https://youtu.be/OZ_5PoPryhk)**
 
 ## Download
 
