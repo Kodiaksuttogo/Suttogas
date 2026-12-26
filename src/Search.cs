@@ -37,21 +37,24 @@ namespace Suttogas
         [DllImport("user32")] static extern bool EmptyClipboard();
         [DllImport("user32")] static extern IntPtr SetClipboardData(uint f, IntPtr h);
         [DllImport("user32")] static extern bool CloseClipboard();
+        [DllImport("user32")] static extern IntPtr GetClipboardData(uint f);
+        [DllImport("kernel32")] static extern IntPtr GlobalLock(IntPtr h);
+        [DllImport("kernel32")] static extern bool GlobalUnlock(IntPtr h);
 
         const float WW = 580, Row = 46, Head = 60; const int Max = 7;
         readonly float S; readonly Rhythm rh; readonly Layer win;
-        string q = ""; int sel; bool open, dirty; float vis; Spring height;
+        string q = ""; int at, mark; /* kurzor és a kijelölés másik vége */ int sel; bool open, dirty; float vis; Spring height;
         volatile List<Item> apps; readonly List<Item> windows = new List<Item>(); readonly List<Item> hits = new List<Item>();
         List<Item> appsSeen; bool clips;
         public Action<string> OnCopied;
         readonly SolidBrush br = new SolidBrush(Color.White); readonly GraphicsPath path = new GraphicsPath();
         readonly Font fInput = new Font("Segoe UI Variable Display", 21, GraphicsUnit.Pixel), fRow = new Font("Segoe UI Variable Text", 14, GraphicsUnit.Pixel),
             fKind = new Font("Segoe UI Variable Small", 11.5f, GraphicsUnit.Pixel), fIcon = new Font("Segoe Fluent Icons", 18, GraphicsUnit.Pixel);
-        readonly StringFormat left, right, center;
+        readonly StringFormat left, right, center; readonly Smooth text;
 
         public Search(float s, Rhythm r)
         {
-            S = s; rh = r;
+            S = s; rh = r; text = new Smooth(s);
             left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces };
             right = new StringFormat(left) { Alignment = StringAlignment.Far }; center = new StringFormat(left) { Alignment = StringAlignment.Center };
             int w = (int)((WW + 20) * S), h = (int)((Head + Max * Row + 28) * S);
@@ -66,7 +69,7 @@ namespace Suttogas
         public void Toggle(bool clipboard)
         {
             if (open) { Close(); return; }
-            clips = clipboard; q = ""; sel = 0; open = true; dirty = true;
+            clips = clipboard; q = ""; at = mark = 0; sel = 0; open = true; dirty = true;
             if (!clips) ListWindows();
             if (!clips && apps == null) { var t = new Thread(LoadApps) { IsBackground = true }; t.SetApartmentState(ApartmentState.STA); t.Start(); }
             Filter(); height.Set(Target());
@@ -172,13 +175,13 @@ namespace Suttogas
                 case 0x6: if (((long)w & 0xFFFF) == 0 && open) Close(); return IntPtr.Zero;
                 case 0x102:
                     char c = (char)(long)w;
-                    if (c == 8) { if (q.Length > 0) q = q.Substring(0, q.Length - 1); }
-                    else if (c == 127) q = "";
-                    else if (c >= 32 && q.Length < 60) q += c;
-                    else return IntPtr.Zero;
-                    sel = 0; Filter(); dirty = true; return IntPtr.Zero;
+                    if (c == 8) { if (at == mark) mark = Math.Max(0, at - 1); Insert(""); }
+                    else if (c == 127) { if (at == mark) mark = Jump(-1); Insert(""); } // Ctrl+Backspace: egy szó
+                    else if (c >= 32) Insert(c.ToString());
+                    return IntPtr.Zero;
                 case 0x100:
                     int k = (int)w;
+                    if (Edit(k, Keys.Mods())) return IntPtr.Zero;
                     if (k == 27) Close();
                     else if (k == 13 && sel < hits.Count) Run(hits[sel]);
                     else if ((k == 40 || k == 9) && hits.Count > 0) { sel = (sel + 1) % hits.Count; dirty = true; }
@@ -189,6 +192,49 @@ namespace Suttogas
             }
             return N.DefWindowProcW(h, m, w, l);
         }
+        /// <summary>A kijelölés helyére ír; üres szöveggel töröl.</summary>
+        void Insert(string t)
+        {
+            int a = Math.Min(at, mark), n = Math.Abs(at - mark);
+            t = t.Substring(0, Math.Min(t.Length, Math.Max(0, 60 - (q.Length - n))));
+            if (n == 0 && t.Length == 0) return;
+            q = q.Remove(a, n).Insert(a, t); at = mark = a + t.Length; sel = 0; Filter(); dirty = true;
+        }
+        /// <summary>Az előző vagy a következő szó határa.</summary>
+        int Jump(int d)
+        {
+            int i = at;
+            if (d < 0) { while (i > 0 && q[i - 1] == ' ') i--; while (i > 0 && q[i - 1] != ' ') i--; }
+            else { while (i < q.Length && q[i] != ' ') i++; while (i < q.Length && q[i] == ' ') i++; }
+            return i;
+        }
+        /// <summary>Szövegszerkesztő gombok. Az AltGr Ctrl+Alt-nak látszik, azzal írni lehet, ezért az nem számít.</summary>
+        bool Edit(int k, int mods)
+        {
+            bool ctrl = (mods & 11) == 2, shift = (mods & 4) != 0; int a = Math.Min(at, mark), n = Math.Abs(at - mark), to;
+            if (ctrl && k == 'A') { mark = 0; at = q.Length; dirty = true; return true; }
+            if (ctrl && (k == 'C' || k == 'X')) { if (n > 0 && Copy(q.Substring(a, n)) && k == 'X') Insert(""); return true; }
+            if (ctrl && k == 'V' || shift && !ctrl && k == 45) { string t = Paste(); if (t.Length > 0) Insert(t); return true; }
+            if (k == 46) { if (n == 0) mark = ctrl ? Jump(1) : Math.Min(q.Length, at + 1); Insert(""); return true; }
+            if (k == 37) to = ctrl ? Jump(-1) : n > 0 && !shift ? a : Math.Max(0, at - 1);
+            else if (k == 39) to = ctrl ? Jump(1) : n > 0 && !shift ? a + n : Math.Min(q.Length, at + 1);
+            else if (k == 36) to = 0; else if (k == 35) to = q.Length; else return false;
+            at = to; if (!shift) mark = to; dirty = true; return true;
+        }
+        string Paste()
+        {
+            if (!OpenClipboard(win.Hwnd)) return "";
+            try
+            {
+                IntPtr m = GetClipboardData(13), p = m == IntPtr.Zero ? m : GlobalLock(m); if (p == IntPtr.Zero) return "";
+                string t = Marshal.PtrToStringUni(p); GlobalUnlock(m); var b = new StringBuilder();
+                foreach (char c in t.Trim()) { if (b.Length == 60) break; b.Append(c < 32 ? ' ' : c); }
+                return b.ToString();
+            }
+            finally { CloseClipboard(); }
+        }
+        float Width(int n) { return n == 0 ? 0 : text.Width(q.Substring(0, n), fInput, left); }
+
         int RowAt(IntPtr l) { float y = N.HiY(l) / S - 10 - Head; int r = (int)(y / Row); return y >= 0 && r < hits.Count ? r : -1; }
 
         bool IconsLeft() { foreach (var i in hits) if (!i.IconTried) return true; return false; }
@@ -219,13 +265,14 @@ namespace Suttogas
             vis = open ? Math.Min(1, vis + dt * 9) : Math.Max(0, vis - dt * 11);
             if (!open && vis <= 0)
             {
-                N.ShowWindow(win.Hwnd, 0); win.Free();
+                N.ShowWindow(win.Hwnd, 0); win.Free(); text.Free();
                 hits.Clear(); windows.Clear(); apps = null; appsSeen = null;
                 GC.Collect(); return;
             }
             Draw();
         }
 
+        static Color Tone(float a, Color c) { return Color.FromArgb((int)(255 * a), c); }
         SolidBrush Ink(float a, Color c) { br.Color = Color.FromArgb((int)(255 * a), c); return br; }
         void Round(float x, float y, float w, float h, float r)
         {
@@ -242,22 +289,28 @@ namespace Suttogas
             Round(0, 0, WW, h, 24); g.FillPath(Ink(1, Color.FromArgb(14, 14, 17)), path);
             using (var p = new Pen(Color.FromArgb(28, 255, 255, 255))) g.DrawPath(p, path);
             g.SetClip(path);
-            g.DrawString(clips ? "\uE77F" : "\uE721", fIcon, Ink(0.6f, white), new RectangleF(16, 0, 30, Head), center);
-            if (q.Length == 0) g.DrawString(clips ? "Search what you copied" : "Search windows, apps or do math", fInput, Ink(0.42f, white), new RectangleF(58, 0, WW - 80, Head), left);
-            else g.DrawString(q, fInput, Ink(1, white), new RectangleF(58, 0, WW - 80, Head), left);
-            float cx = 58 + (q.Length == 0 ? -2 : Math.Min(WW - 80, g.MeasureString(q, fInput, 2000, left).Width) + 2);
-            g.FillRectangle(Ink(1, rh.Accent), cx, Head / 2 - 12, 2, 24);
+            text.Draw(g, clips ? "\uE77F" : "\uE721", fIcon, Tone(0.6f, white), new RectangleF(16, 0, 30, Head), center);
+            if (q.Length == 0) text.Draw(g, clips ? "Search what you copied" : "Search windows, apps or do math", fInput, Tone(0.42f, white), new RectangleF(58, 0, WW - 80, Head), left);
+            float cx = 58 + Width(at), shift = Math.Max(0, cx - (WW - 24)); // hosszú szövegnél a kurzorral együtt gördül
+            if (q.Length > 0)
+            {
+                g.SetClip(new RectangleF(56, 0, WW - 78, Head), CombineMode.Intersect);
+                if (at != mark) { float m = 58 + Width(mark); g.FillRectangle(Ink(0.35f, rh.Accent), Math.Min(cx, m) - shift, Head / 2 - 14, Math.Abs(m - cx), 28); }
+                text.Draw(g, q, fInput, Tone(1, white), new RectangleF(58 - shift, 0, 4000, Head), left);
+                g.SetClip(path);
+            }
+            g.FillRectangle(Ink(1, rh.Accent), cx - shift + (q.Length == 0 ? -4 : at == q.Length ? 2 : -1), Head / 2 - 12, 2, 24);
             if (hits.Count == 0 && (q.Length > 0 || clips))
-                g.DrawString(clips ? (!Clips.On ? "Clipboard history is off. Turn it on in Settings, under Tools." : q.Length > 0 ? "Nothing you copied matches that." : "Nothing yet. Copy some text and it shows up here.") : apps == null ? "Loading apps…" : "No matching window or app.", fRow, Ink(0.6f, white), new RectangleF(58, Head - 6, WW - 80, 30), left);
+                text.Draw(g, clips ? (!Clips.On ? "Clipboard history is off. Turn it on in Settings, under Tools." : q.Length > 0 ? "Nothing you copied matches that." : "Nothing yet. Copy some text and it shows up here.") : apps == null ? "Loading apps…" : "No matching window or app.", fRow, Tone(0.6f, white), new RectangleF(58, Head - 6, WW - 80, 30), left);
             for (int i = 0; i < hits.Count; i++)
             {
                 float y = Head + i * Row; var it = hits[i];
                 if (i == sel) { Round(8, y, WW - 16, Row, 14); g.FillPath(Ink(0.1f, white), path); }
                 if (it.Icon != null) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(it.Icon, 20, y + 11, 24, 24); }
-                else if (it.Clip) g.DrawString("\uE8C8", fIcon, Ink(0.7f, rh.Accent), new RectangleF(20, y + 11, 24, 24), center);
-                else { Round(20, y + 11, 24, 24, 7); g.FillPath(Ink(0.25f, rh.Accent), path); g.DrawString(it.Kind == "Copy" ? "=" : it.Name.Substring(0, 1).ToUpper(), fRow, Ink(1, rh.Accent), new RectangleF(20, y + 11, 24, 24), center); }
-                g.DrawString(it.Name, fRow, Ink(1, white), new RectangleF(58, y, WW - 58 - 96, Row), left);
-                g.DrawString(it.Kind, fKind, Ink(i == sel ? 0.75f : 0.5f, white), new RectangleF(WW - 92, y, 72, Row), right);
+                else if (it.Clip) text.Draw(g, "\uE8C8", fIcon, Tone(0.7f, rh.Accent), new RectangleF(20, y + 11, 24, 24), center);
+                else { Round(20, y + 11, 24, 24, 7); g.FillPath(Ink(0.25f, rh.Accent), path); text.Draw(g, it.Kind == "Copy" ? "=" : it.Name.Substring(0, 1).ToUpper(), fRow, Tone(1, rh.Accent), new RectangleF(20, y + 11, 24, 24), center); }
+                text.Draw(g, it.Name, fRow, Tone(1, white), new RectangleF(58, y, WW - 58 - 96, Row), left);
+                text.Draw(g, it.Kind, fKind, Tone(i == sel ? 0.75f : 0.5f, white), new RectangleF(WW - 92, y, 72, Row), right);
             }
             g.ResetClip();
             win.Present((byte)(255 * vis));

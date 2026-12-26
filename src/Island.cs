@@ -125,7 +125,7 @@ namespace Suttogas
         bool Leaving { get { return away && Now - awayAt >= 0; } }
 
         public bool IsOpen { get { return open; } }
-        public bool Hidden { get { return hidden; } }
+        public bool Hidden { get { return hidden; } } public bool Away { get { return away; } }
         public void Touch() { dirty = true; }
         public void Flash(string s)
         {

@@ -6,7 +6,7 @@ using System.Threading;
 
 [assembly: AssemblyTitle("Suttogás")]
 [assembly: AssemblyProduct("Suttogás")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.0.1.0")]
 
 namespace Suttogas
 {
@@ -27,12 +27,12 @@ namespace Suttogas
                 string dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
                 AppDomain.CurrentDomain.UnhandledException += (s, e) =>
                 {
-                    Taskbar.Release();
+                    Taskbar.Release(); Tray.Remove();
                     try { File.WriteAllText(Path.Combine(dir, "hiba.txt"), e.ExceptionObject.ToString()); } catch (IOException) { }
                 };
                 Cfg.Load(dir); Opt.Load();
                 try { Start(); if (Array.IndexOf(args, "--halk") < 0) studio.Open(Opt.Intro); Loop(); }
-                finally { Taskbar.Release(); Keys.Unregister(); if (sleepVol >= 0) Volume.Set(sleepVol); media.Quit(); beat.Quit(); }
+                finally { Taskbar.Release(); Tray.Remove(); Keys.Unregister(); if (sleepVol >= 0) Volume.Set(sleepVol); media.Quit(); beat.Quit(); }
             }
         }
 
@@ -56,7 +56,7 @@ namespace Suttogas
             Keys.Register(island.Win.Hwnd);
             island.OnGear = () => studio.Open(false);
             dock = new Dock(s, rh) { OnSettings = () => studio.OpenAt(4) };
-            Panel(s); dock.Apply();
+            Panel(s); dock.Apply(); Tray.Show(island.Win.Hwnd);
             hook = (h, ev, w, o, c, t, ms) => { Desk.Refresh(); dim.Follow(); };
             N.SetWinEventHook(3, 3, IntPtr.Zero, hook, 0, 0, 0);
             if (Cfg.On("csend", false)) Quiet.Apply();
@@ -190,7 +190,7 @@ namespace Suttogas
         {
             IntPtr m = N.CreatePopupMenu();
             N.AppendMenuW(m, 0, (IntPtr)1, "Settings");
-            N.AppendMenuW(m, 0, (IntPtr)2, "Hide");
+            N.AppendMenuW(m, 0, (IntPtr)2, island.Away ? "Show the pill" : "Hide the pill");
             N.AppendMenuW(m, 0, (IntPtr)3, "Back to top center");
             N.AppendMenuW(m, 0x800, IntPtr.Zero, null);
             N.AppendMenuW(m, 0, (IntPtr)9, "Quit");
@@ -199,19 +199,21 @@ namespace Suttogas
             int c = N.TrackPopupMenu(m, 0x100, p.X, p.Y, 0, island.Win.Hwnd, IntPtr.Zero);
             N.DestroyMenu(m);
             if (c == 1) studio.Open(false);
-            if (c == 2) island.Hide();
-            if (c == 3) island.Home();            if (c == 9) quit = true;
+            if (c == 2) island.ToggleAway();
+            if (c == 3) island.Home();
+            if (c == 9) quit = true;
             island.Touch();
         }
 
         static IntPtr Message(IntPtr h, uint m, IntPtr w, IntPtr l)
         {
             if (m == msgShow) { island.Reveal(); studio.Open(false); return IntPtr.Zero; }
-            if (m == msgTaskbar) { if (Quiet.On) Quiet.Apply(); Taskbar.Update(); dock.Place(); }
+            if (m == Tray.Msg) { if ((int)l == 0x202) studio.Open(false); else if ((int)l == 0x205) { Menu(); N.PostMessageW(h, 0, IntPtr.Zero, IntPtr.Zero); } return IntPtr.Zero; }
+            if (m == msgTaskbar) { Tray.Show(h); if (Quiet.On) Quiet.Apply(); Taskbar.Update(); dock.Place(); }
             if (m == 0x312) { Keys.Fire((int)w); return IntPtr.Zero; }
             if (m == 0x31D) { if (Clips.On) Clips.Read(h); return IntPtr.Zero; }
             if (m == 0x10) { quit = true; return IntPtr.Zero; }          // WM_CLOSE
-            if (m == 0x16 && w != IntPtr.Zero) Taskbar.Release();       // kijelentkezés, leállítás
+            if (m == 0x16 && w != IntPtr.Zero) { Taskbar.Release(); Tray.Remove(); } // kijelentkezés, leállítás
             if (m == 0x7E || m == 0x1A) { island.Place(); strip.Place(); if (dock != null) dock.Place(); } // felbontás vagy munkaterület változott
             return island.Message(h, m, w, l);
         }
