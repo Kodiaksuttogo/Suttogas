@@ -6,7 +6,7 @@ using System.Threading;
 
 [assembly: AssemblyTitle("Suttogás")]
 [assembly: AssemblyProduct("Suttogás")]
-[assembly: AssemblyVersion("2.0.1.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
 
 namespace Suttogas
 {
@@ -48,7 +48,6 @@ namespace Suttogas
             Clips.Set(island.Win.Hwnd, Cfg.On("vagolap", true));
             Keys.Add("sziget", "Hide or show the pill", 6, 0x20, island.ToggleAway);
             Keys.Add("kereso", "Search", 1, 0x20, () => { island.Close(); search.Toggle(false); });
-            Keys.Add("vagolap", "Clipboard", 0, 0, () => { island.Close(); search.Toggle(true); });
             Keys.Add("csend", "Quiet mode", 0, 0, () => { Quiet.Toggle(); island.Flash(Quiet.On ? "Quiet mode on" : "Quiet mode off"); });
             Keys.Add("fokusz", "Focus", 0, 0, () => { Tile(1); island.Flash(island.DimOn ? "Focus on" : "Focus off"); });
             Keys.Add("lejatszas", "Play or pause", 0, 0, () => media.Send(Media.Cmd.Toggle, 0));
@@ -102,7 +101,7 @@ namespace Suttogas
             studio.Slide(6, "Focus dimming", 20, 85, 5, "%", () => Opt.Dim, v => { Opt.Dim = (int)v; Cfg.Set("sotetites", (int)v); dim.Follow(); });
             studio.Slide(6, "Timer", 5, 120, 5, " min", () => island.FocusMin, v => { island.FocusMin = (int)v; Cfg.Set("idozito_perc", (int)v); });
             studio.Slide(6, "Sleep timer", 5, 120, 5, " min", () => island.SleepMin, v => { island.SleepMin = (int)v; Cfg.Set("altato_perc", (int)v); });
-            studio.Toggle(6, "Clipboard history", "Kept in memory only, cleared when you quit", () => Clips.On, v => { Clips.Set(island.Win.Hwnd, v); Cfg.Set("vagolap", v ? 1 : 0); });
+            studio.Toggle(6, "Clipboard history", "Text and images, kept in memory only, cleared when you quit", () => Clips.On, v => { Clips.Set(island.Win.Hwnd, v); Cfg.Set("vagolap", v ? 1 : 0); });
 
             studio.Toggle(7, "Open on hover", "When off, click the pill to open it", () => Opt.Hover, v => { Opt.Hover = v; Cfg.Set("ramutatas", v ? 1 : 0); });
             studio.Toggle(7, "Shrink to a line when idle", "Only when the pill sits at a screen edge", () => island.Tuck, v => { island.Tuck = v; Cfg.Set("visszahuzodik", v ? 1 : 0); });
@@ -211,6 +210,7 @@ namespace Suttogas
             if (m == Tray.Msg) { if ((int)l == 0x202) studio.Open(false); else if ((int)l == 0x205) { Menu(); N.PostMessageW(h, 0, IntPtr.Zero, IntPtr.Zero); } return IntPtr.Zero; }
             if (m == msgTaskbar) { Tray.Show(h); if (Quiet.On) Quiet.Apply(); Taskbar.Update(); dock.Place(); }
             if (m == 0x312) { Keys.Fire((int)w); return IntPtr.Zero; }
+            if (m == Clips.Msg) { Clips.Land(); return IntPtr.Zero; }
             if (m == 0x31D) { if (Clips.On) Clips.Read(h); return IntPtr.Zero; }
             if (m == 0x10) { quit = true; return IntPtr.Zero; }          // WM_CLOSE
             if (m == 0x16 && w != IntPtr.Zero) { Taskbar.Release(); Tray.Remove(); } // kijelentkezés, leállítás
