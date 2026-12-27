@@ -8,7 +8,7 @@
 
 ## Download
 
-1. Get `Suttogas-2.1.0.zip` from the [latest release](../../releases/latest).
+1. Get `Suttogas-2.1.1.zip` from the [latest release](../../releases/latest).
 2. Unzip it into any folder you can write to.
 3. Run `Suttogas.exe`.
 
@@ -58,7 +58,7 @@ The user interface is in English; the comments in the code are in Hungarian.
 
 ## Magyarul
 
-A Suttogás egy kis zenefül, panel, dokk és néhány csendes eszköz Windows 11-re, egyetlen hordozható programban. Töltsd le a `Suttogas-2.1.0.zip` fájlt a [legújabb kiadásból](../../releases/latest), csomagold ki, és indítsd el a `Suttogas.exe`-t. Telepíteni nem kell. Első induláskor a dokk veszi át a tálca helyét: vidd az egeret a képernyő aljára. A Settings > Dock oldalon kikapcsolható, és kilépéskor a tálca visszajön.
+A Suttogás egy kis zenefül, panel, dokk és néhány csendes eszköz Windows 11-re, egyetlen hordozható programban. Töltsd le a `Suttogas-2.1.1.zip` fájlt a [legújabb kiadásból](../../releases/latest), csomagold ki, és indítsd el a `Suttogas.exe`-t. Telepíteni nem kell. Első induláskor a dokk veszi át a tálca helyét: vidd az egeret a képernyő aljára. A Settings > Dock oldalon kikapcsolható, és kilépéskor a tálca visszajön.
 
 ## License
 
