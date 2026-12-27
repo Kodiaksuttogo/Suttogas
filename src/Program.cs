@@ -6,14 +6,14 @@ using System.Threading;
 
 [assembly: AssemblyTitle("Suttogás")]
 [assembly: AssemblyProduct("Suttogás")]
-[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.1.1.0")]
 
 namespace Suttogas
 {
     static class Program
     {
         static Island island; static Strip strip; static Dimmer dim; static Search search; static Studio studio; static Dock dock; static float dpi; static Media media; static Beat beat; static Rhythm rh;
-        static bool quit, minimized; static uint msgShow, msgTaskbar; static float sleepVol = -1;
+        static bool quit; static uint msgShow, msgTaskbar; static float sleepVol = -1;
         static N.WinEventProc hook;
 
         [STAThread]
@@ -32,7 +32,7 @@ namespace Suttogas
                 };
                 Cfg.Load(dir); Opt.Load();
                 try { Start(); if (Array.IndexOf(args, "--halk") < 0) studio.Open(Opt.Intro); Loop(); }
-                finally { Taskbar.Release(); Tray.Remove(); Keys.Unregister(); if (sleepVol >= 0) Volume.Set(sleepVol); media.Quit(); beat.Quit(); }
+                finally { Taskbar.Release(); Tray.Remove(); Keys.Unregister(); if (sleepVol >= 0) Volume.Set(sleepVol); media.Quit(); beat.Quit(); Layer.CloseAll(); }
             }
         }
 
@@ -181,7 +181,7 @@ namespace Suttogas
                 case 3: island.SleepEnd = island.SleepEnd == DateTime.MinValue ? DateTime.Now.AddMinutes(island.SleepMin) : DateTime.MinValue; restoreAt = Environment.TickCount; break;
                 case 4: island.Close(); search.Toggle(false); break;
                 case 6: island.Close(); search.Toggle(true); break;
-                case 5: minimized = !minimized; N.PostMessageW(N.FindWindowW("Shell_TrayWnd", null), 0x111, (IntPtr)(minimized ? 419 : 416), IntPtr.Zero); break;
+                case 5: Desk.ToggleDesktop(); break;
             }
         }
 

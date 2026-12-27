@@ -59,6 +59,25 @@ namespace Suttogas
             Fullscreen = !shell && covers && !(Maximized && caption);
         }
 
+        /// <summary>
+        /// Az asztal gombja. Mindig a valódi állapotot nézi: ha van nyitott ablak, lerakja, ha nincs, visszahozza őket.
+        /// (Egy saját kapcsoló elcsúszna, amikor közben Alt+Tabbal vagy a tálcáról jön elő egy ablak.)
+        /// </summary>
+        public static void ToggleDesktop() { N.PostMessageW(N.FindWindowW("Shell_TrayWnd", null), 0x111, (IntPtr)(AnyOpen() ? 419 : 416), IntPtr.Zero); }
+        static bool AnyOpen()
+        {
+            bool any = false;
+            N.EnumWindows((h, l) =>
+            {
+                int ex = N.GetWindowLongW(h, -20), cloak;
+                if (!N.IsWindowVisible(h) || N.IsIconic(h) || (N.GetWindowLongW(h, -16) & 0x20000) == 0) return true; // csak ami lerakható
+                if ((ex & 0x40000) == 0 && (N.GetWindow(h, 4) != IntPtr.Zero || (ex & N.EX_TOOL) != 0)) return true;
+                if (N.DwmGetWindowAttribute(h, 14, out cloak, 4) == 0 && cloak != 0) return true; // másik virtuális asztalon van
+                any = true; return false;
+            }, IntPtr.Zero);
+            return any;
+        }
+
         /// <summary>Annak a képernyőnek a szabad területe, amelyiken a pont van.</summary>
         public static N.RECT Area(int x, int y)
         {

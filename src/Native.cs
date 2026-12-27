@@ -45,6 +45,7 @@ namespace Suttogas
         [DllImport("user32", CharSet = CharSet.Unicode)] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
         [DllImport("user32", CharSet = CharSet.Unicode)]
         public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint fl, uint ms, out IntPtr res);
+        [DllImport("user32")] public static extern bool DestroyWindow(IntPtr h);
         [DllImport("user32")] public static extern bool ShowWindow(IntPtr h, int c);
         [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
         [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -192,6 +193,8 @@ namespace Suttogas
         }
 
         public void Dispose() { Free(); }
+        /// <summary>Kilépés előtt minden ablakot bezár: ami a .NET leállása után is élne, annak a következő üzenete összeomlást okozna.</summary>
+        public static void CloseAll() { var l = new List<IntPtr>(map.Keys); map.Clear(); foreach (var h in l) N.DestroyWindow(h); }
     }
 
     struct Spring
