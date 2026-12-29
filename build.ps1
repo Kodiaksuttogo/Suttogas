@@ -20,10 +20,11 @@ if (-not (Test-Path $icon)) {
     $w.Write([uint32]$png.Length); $w.Write([uint32]22); $w.Write($png); $w.Close()
 }
 
+$winrt = 'Foundation', 'UI', 'System', 'Graphics', 'Media', 'Storage', 'Globalization' | ForEach-Object { "/r:$md\Windows.$_.winmd" }
 $src = (Get-ChildItem (Join-Path $here 'src') -Filter *.cs).FullName
-& "$fw\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$here\Suttogas.exe" "/win32icon:$icon" "/win32manifest:$here\src\app.manifest" `
-    "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" `
-    "/r:$md\Windows.Foundation.winmd" "/r:$md\Windows.Media.winmd" "/r:$md\Windows.Storage.winmd" /r:System.Drawing.dll $src
-if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+& "$fw\csc.exe" /nologo /nowarn:649,169,414 /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$here\Suttogas.exe" "/win32icon:$icon" "/win32manifest:$here\src\app.manifest" `
+    "/r:$fw\System.Runtime.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$fw\System.Numerics.dll" "/r:$fw\System.Numerics.Vectors.dll" `
+    $winrt /r:System.Drawing.dll $src
+if ($LASTEXITCODE -ne 0) { throw 'A fordítás nem sikerült.' }
 '<?xml version="1.0"?><configuration><runtime><gcConcurrent enabled="false"/></runtime><startup><supportedRuntime version="v4.0" sku=".NETFramework,Version=v4.8"/></startup></configuration>' | Set-Content "$here\Suttogas.exe.config" -Encoding utf8
-"Done: $here\Suttogas.exe"
+"Kész: $here\Suttogas.exe"

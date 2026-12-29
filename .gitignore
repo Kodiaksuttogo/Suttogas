@@ -1,5 +1,11 @@
 Suttogas.exe
 Suttogas.exe.config
 suttogas.ini
+suttogas.ini.uj
 hiba.txt
 *.zip
+known.txt
+moods.txt
+notes.txt
+print.bin
+covers/
