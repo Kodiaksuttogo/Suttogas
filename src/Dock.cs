@@ -69,7 +69,7 @@ namespace Suttogas
     }
 
     /// <summary>
-    /// Mini dock a tálca helyett: különálló, lebegő lapkák. Az éppen használt app lapkája kinyúlik és kiírja a nevét.
+    /// Mini dock a tálca helyett: üvegsáv az appokkal, mellette a rendszerikonok és az óra. Futó app fölött megjelennek az ablakai.
     /// A képernyő alsó széléről úszik fel, és amíg nem látszik, nem dolgozik.
     /// </summary>
     class Dock
@@ -77,7 +77,7 @@ namespace Suttogas
         class App
         {
             public string Key, Spec, Name; public bool Pinned, Tried; public Bitmap Icon;
-            public readonly List<IntPtr> Wins = new List<IntPtr>(); public float Open, Hot, Run, TextW, Jump = 1;
+            public readonly List<IntPtr> Wins = new List<IntPtr>(); public float Open, Hot, Run, Jump = 1;
         }
         struct Slot { public int Id; public float X, W; }
 
@@ -87,30 +87,24 @@ namespace Suttogas
         [DllImport("user32")] static extern int GetKeyboardLayoutList(int n, IntPtr[] l);
 
         const int Start = 1000, Tray = 1010, Lang = 1011, Sound = 1012, Time = 1013;
-        const float H = 46, Under = 10, HH = 106, IconPx = 26, R = 15, StatusPad = 5;
+        const float H = 46, Under = 14, HH = 126, IconPx = 27;
         static readonly CultureInfo En = CultureInfo.GetCultureInfo("en-US");
-        static readonly Color Ground = Color.FromArgb(18, 18, 21);
         readonly float dpi; float S; readonly Rhythm rh; Layer win; readonly Layer edge; readonly HiddenIcons hidden = new HiddenIcons();
-        readonly List<App> apps = new List<App>(); readonly List<Slot> slots = new List<Slot>(); float total, statusX, statusW, fit = 1;
-        readonly GraphicsPath path = new GraphicsPath(); readonly SolidBrush br = new SolidBrush(Color.White); readonly Pen pen = new Pen(Color.White, 1);
-        readonly Font fIcon = new Font("Segoe Fluent Icons", 16, GraphicsUnit.Pixel), fSmallIcon = new Font("Segoe Fluent Icons", 11, GraphicsUnit.Pixel);
-        readonly Font fName = new Font("Segoe UI Variable Text Semibold", 13, GraphicsUnit.Pixel), fDate = new Font("Segoe UI Variable Small", 11, GraphicsUnit.Pixel);
-        readonly StringFormat center = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
-        readonly StringFormat left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
+        readonly List<App> apps = new List<App>(); readonly List<Slot> slots = new List<Slot>(); float total, mainW, statusX, statusW, fit = 1, mouse; bool over, peekOff; int peekAt, peekHot = -1; IntPtr raised; readonly Peek peek; Ink ink;
 
-        public bool Enabled, HideTaskbar, Stay, StartButton, Status, Mono; public int Size, Look; // Look: 0 lapkák, 1 egy sáv, 2 csak ikonok
+        public bool Enabled, HideTaskbar, Stay, StartButton, Status, Mono, Previews; public int Size, Look; // Look: 0 két külön sáv, 1 egyetlen sáv
         public Action OnSettings;
         bool open, shown, menu, dirty, anim, armed; Spring rise; int edgeAt, leaveAt, scanAt, noteUntil, hot = -1;
-        readonly float[] sysHot = new float[5]; float label, labelX, volume; string labelText = "", note = "", clock = "", lang = ""; IntPtr fg;
+        readonly float[] sysHot = new float[5]; float label, labelX, volume; bool muted; string labelText = "", note = "", clock = "", lang = ""; IntPtr fg;
 
         static int Now { get { return Environment.TickCount; } }
 
         public Dock(float scale, Rhythm r)
         {
-            dpi = scale; rh = r;
+            dpi = scale; rh = r; peek = new Peek(scale, r) { Pick = h => { if (N.IsIconic(h)) N.ShowWindow(h, 9); N.SetForegroundWindow(h); } }; Previews = Cfg.On("dock_elonezet", true);
             Enabled = Cfg.On("dock", true); HideTaskbar = Cfg.On("dock_talca", true); Stay = Cfg.On("dock_marad", false); Mono = Cfg.On("dock_szurke", false);
             StartButton = Cfg.On("dock_start", true); Status = Cfg.On("dock_gyors", true);
-            Size = Math.Max(0, Math.Min(2, Cfg.Int("dock_meret", 1))); Look = Math.Max(0, Math.Min(2, Cfg.Int("dock_stilus", 0)));
+            Size = Math.Max(0, Math.Min(2, Cfg.Int("dock_meret", 1))); Look = Cfg.Int("dock_stilus", 0) == 1 ? 1 : 0;
             LoadPins();
             // Két képpontnyi, láthatatlan érzékelő sáv az alsó szélen.
             edge = new Layer("Suttogás edge", N.EX_TOP | N.EX_NOACT, 0, N.GetSystemMetrics(1) - 2, N.GetSystemMetrics(0), 2, false);
@@ -123,7 +117,7 @@ namespace Suttogas
         {
             S = dpi * (Size == 0 ? 0.87f : Size == 2 ? 1.2f : 1f);
             int w = N.GetSystemMetrics(0), h = (int)(HH * S);
-            if (win == null) { win = new Layer("Suttogás dock", N.EX_TOP | N.EX_NOACT, 0, N.GetSystemMetrics(1) - h, w, h, false); win.Handler = Message; }
+            if (win == null) { win = new Layer("Suttogás dock", N.EX_TOP | N.EX_NOACT, 0, N.GetSystemMetrics(1) - h, w, h, false, true); win.Handler = Message; }
             else { bool had = win.G != null; win.Free(); win.W = w; win.H = h; if (had) win.Alloc(); }
             Place();
         }
@@ -141,7 +135,8 @@ namespace Suttogas
         public void Arm() { armed = Enabled && !Desk.Fullscreen; N.ShowWindow(edge.Hwnd, armed ? 4 : 0); }
         public void Apply() { Taskbar.DockHides = Enabled && HideTaskbar; Taskbar.Update(); Arm(); Place(); if (!Enabled) open = false; dirty = true; }
         /// <summary>Megmutatja magát, hogy látszódjon a beállítások hatása.</summary>
-        public void Peek() { if (!Enabled) return; Show(); leaveAt = Now + 1800; }
+        public void Glance() { if (!Enabled) return; Show(); leaveAt = Now + 1800; }
+        public void Touch() { dirty = true; }
 
         // ---------- appok ----------
         void LoadPins()
@@ -257,8 +252,8 @@ namespace Suttogas
         void ReadStatus(bool force)
         {
             if (!Status) return;
-            string c = DateTime.Now.ToString("HH:mm"), l = LangNow(); float v = Volume.Get();
-            if (force || c != clock || l != lang || Math.Abs(v - volume) > 0.004f) { clock = c; lang = l; volume = v; dirty = true; }
+            string c = DateTime.Now.ToString("HH:mm"), l = LangNow(); float v = Volume.Get(); bool mu = Volume.Muted;
+            if (force || c != clock || l != lang || mu != muted || Math.Abs(v - volume) > 0.004f) { clock = c; lang = l; volume = v; muted = mu; dirty = true; }
         }
         static int LangId() { uint pid; return (int)((long)GetKeyboardLayout(N.GetWindowThreadProcessId(N.GetForegroundWindow(), out pid)) & 0xFFFF); }
         static CultureInfo Culture(int id) { try { return CultureInfo.GetCultureInfo(id); } catch (ArgumentException) { return En; } }
@@ -274,56 +269,56 @@ namespace Suttogas
         {
             hidden.Tick();
             if (armed != (Enabled && !Desk.Fullscreen)) Arm();
-            if (!Enabled || Desk.Fullscreen) { if (open) dirty = true; open = false; edgeAt = 0; return; }
+            if (!Enabled || Desk.Fullscreen) { if (open) dirty = true; open = false; edgeAt = 0; peek.Hide(); return; }
             N.POINT p; N.GetCursorPos(out p);
             bool atEdge = p.Y >= N.GetSystemMetrics(1) - 2 && p.X >= 0 && p.X < win.W;
+            if (!open && armed && (raised != Desk.Fg || atEdge && edgeAt == 0)) { raised = Desk.Fg; N.SetWindowPos(edge.Hwnd, (IntPtr)(-1), 0, 0, 0, 0, N.SWP_NOSIZE | N.SWP_NOMOVE | N.SWP_NOACT); if (atEdge && edgeAt == 0) edgeAt = Now; } // a Windows tálcája is mindig felül van, és eltakarhatja a sávot
             if (!atEdge || GetAsyncKeyState(1) < 0) edgeAt = 0; // húzás közben nem ugrik fel
             else if (!open && edgeAt != 0 && Now - edgeAt > 90) { edgeAt = 0; Show(); }
             if (Stay && Desk.OnDesktop && !open) Show();
-            if (!open) return;
+            if (!open) { peek.Hide(); return; }
             // Csak másik app vagy az asztal számít: a rendszerpanelek alatt a sorrend és a szélesség marad, semmi nem csúszik el az egér alól.
             if (fg != Desk.Fg && (Desk.OnDesktop || apps.Exists(a => a.Wins.Contains(Desk.Fg)))) { fg = Desk.Fg; dirty = true; }
             if (Now - scanAt > 500) { Scan(); ReadStatus(false); }
             Layout();
             float x = LocalX(p.X), y = LocalY(p.Y);
-            bool near = x > -18 && x < total + 18 && y > HH - Under - H - 12;
-            if (atEdge || near || menu || hidden.State != 0 || (Stay && Desk.OnDesktop)) { if (leaveAt == 0 || Now - leaveAt > 0) leaveAt = 0; }
+            bool near = x > -18 && x < total + 18 && y > HH - Under - H - 14, films = peek.Over(p);
+            if (atEdge || near || films || menu || hidden.State != 0 || (Stay && Desk.OnDesktop)) { if (leaveAt == 0 || Now - leaveAt > 0) leaveAt = 0; }
             else if (leaveAt == 0) leaveAt = Now + 380;
             else if (Now - leaveAt >= 0) { open = false; leaveAt = 0; dirty = true; }
-            int n = near ? At(x) : -1;
+            int n = near && !films ? At(x) : -1; bool on = near && !films && n >= 0; if (on != over || on && Math.Abs(mouse - x) > .5f) { over = on; mouse = x; dirty = true; }
             if (n != hot) { hot = n; dirty = true; }
+            // Ablakképek: rövid várakozás után, utána már azonnal váltanak appról appra.
+            if (n != peekHot) { peekHot = n; peekOff = false; if (!peek.Open) peekAt = Now + 420; else peekAt = Now + 160; }
+            bool wants = Previews && !peekOff && !menu && hidden.State == 0 && GetAsyncKeyState(1) >= 0 && n >= 0 && n < apps.Count && apps[n].Wins.Count > 0;
+            if (wants && Now - peekAt >= 0) peek.Show(apps[n].Wins, ScreenX(Center(n)), Top - (int)(2 * S)); else if (!wants && !films && peek.Open && Now - peekAt >= 0) peek.Hide();
         }
         public int Poll { get { return hidden.State != 0 && hidden.State != 3 ? 15 : open || hidden.State != 0 ? 40 : edgeAt != 0 ? 20 : 1000; } }
-        public bool Busy { get { return (open || shown) && (dirty || anim || !rise.Rest || Math.Abs((open ? 100 : 0) - rise.X) > 0.05f || (noteUntil != 0 && Now > noteUntil)); } }
+        public bool Busy { get { return peek.Busy || (open || shown) && (dirty || anim || !rise.Rest || Math.Abs((open ? 100 : 0) - rise.X) > 0.05f || (noteUntil != 0 && Now > noteUntil)); } }
 
         float Go(float v, float t, float k) { if (v == t) return t; v += (t - v) * k; if (Math.Abs(t - v) < 0.008f) return t; anim = true; return v; }
 
         public void Frame(float dt)
         {
-            dirty = anim = false;
-            rise.T = open ? 100 : 0; rise.Step(dt, 300, 31); if (rise.Rest) rise.Set(rise.T);
+            if (peek.Busy) peek.Frame(dt); if (!(open || shown)) return;
+            dirty = anim = false; rise.T = open ? 100 : 0; rise.Step(dt, 260, 29); if (rise.Rest) rise.Set(rise.T);
             if (!open && rise.X <= 0.5f)
             {
                 rise.Set(0); hot = -1; label = 0; foreach (var a in apps) { a.Hot = 0; a.Jump = 1; }
-                if (shown) { N.ShowWindow(win.Hwnd, 0); win.Free(); shown = false; } return;
+                if (shown) { N.ShowWindow(win.Hwnd, 0); win.Free(); if (ink != null) ink.Free(); shown = false; } return;
             }
-            win.Alloc(); float k = 1 - (float)Math.Exp(-dt * 15); int loaded = 0;
-            if (noteUntil != 0 && Now > noteUntil) noteUntil = 0;
-            foreach (var a in apps)
+            win.Alloc(); float k = 1 - (float)Math.Exp(-dt * 15); int loaded = 0; if (noteUntil != 0 && Now > noteUntil) noteUntil = 0; Layout();
+            for (int i = 0; i < apps.Count; i++)
             {
-                if (a.TextW == 0) a.TextW = Math.Min(130, win.G.MeasureString(a.Name, fName, 1000, left).Width + 2);
-                float was = shown ? k : 1; // az első képkockán már a helyén van minden
-                a.Open = Go(a.Open, IsActive(a) ? 1 : 0, was); a.Run = Go(a.Run, a.Wins.Count > 0 ? 1 : 0, was);
-                a.Hot = Go(a.Hot, hot >= 0 && hot < apps.Count && apps[hot] == a ? 1 : 0, k);
+                var a = apps[i]; float was = shown ? k : 1, d = (mouse - Center(i)) / 40; // az első képkockán már a helyén van minden
+                a.Open = Go(a.Open, IsActive(a) ? 1 : 0, was); a.Run = Go(a.Run, a.Wins.Count > 0 ? 1 : 0, was); a.Hot = Go(a.Hot, over ? (float)Math.Exp(-d * d) : 0, k);
                 if (a.Jump < 1) { a.Jump = Math.Min(1, a.Jump + dt * 1.7f); anim = true; }
                 if (!a.Tried) { if (loaded++ < 2) Load(a); anim = true; }
             }
             for (int i = 0; i < 5; i++) sysHot[i] = Go(sysHot[i], hot == IdOf(i) ? 1 : 0, k);
-            Layout();
-            string s = noteUntil != 0 ? note : LabelFor(hot); float at = hot < 0 ? total / 2 : Center(hot);
+            string s = noteUntil != 0 ? note : peek.Open ? "" : LabelFor(hot); float at = hot < 0 ? total / 2 : Center(hot);
             if (s != "") { if (label < 0.05f) labelX = at; labelText = s; labelX = Go(labelX, at, k * 1.3f > 1 ? 1 : k * 1.3f); }
-            label = Go(label, s != "" && open ? 1 : 0, k);
-            Draw();
+            label = Go(label, s != "" && open ? 1 : 0, k); Draw();
             if (!shown) { N.ShowWindow(win.Hwnd, 4); shown = true; }
         }
 
@@ -331,26 +326,22 @@ namespace Suttogas
         static int IdOf(int i) { return i == 4 ? Start : Tray + i; }
         void Layout()
         {
-            float pad = Look == 1 ? 5 : 0, gap = Look == 0 ? 6 : 2, sep = Look == 1 ? 13 : 14, x = pad;
-            slots.Clear();
-            if (StartButton) { slots.Add(new Slot { Id = Start, X = x, W = H }); x += H + sep; }
-            for (int i = 0; i < apps.Count; i++) { float w = H + apps[i].Open * (apps[i].TextW + 9); slots.Add(new Slot { Id = i, X = x, W = w }); x += w + gap; }
-            if (apps.Count > 0) x -= gap;
+            const float pad = 5, sep = 13; float x = pad; slots.Clear(); if (StartButton) { slots.Add(new Slot { Id = Start, X = x, W = H }); x += H + (apps.Count > 0 ? sep : 0); }
+            for (int i = 0; i < apps.Count; i++) { slots.Add(new Slot { Id = i, X = x, W = H }); x += H; }
+            mainW = x > pad ? x + pad : 0;
             if (Status)
             {
-                x += sep; statusX = x; x += Look == 1 ? 0 : StatusPad;
-                slots.Add(new Slot { Id = Tray, X = x, W = 30 }); x += 30;
-                if (lang != "") { slots.Add(new Slot { Id = Lang, X = x, W = 34 }); x += 34; }
-                slots.Add(new Slot { Id = Sound, X = x, W = 34 }); x += 34;
-                slots.Add(new Slot { Id = Time, X = x, W = 54 }); x += 54;
-                x += Look == 1 ? 0 : StatusPad; statusW = x - statusX;
+                statusX = mainW == 0 ? 0 : Look == 1 ? x + sep - pad : mainW + 10; x = statusX + pad;
+                slots.Add(new Slot { Id = Tray, X = x, W = 28 }); x += 28; if (lang != "") { slots.Add(new Slot { Id = Lang, X = x, W = 34 }); x += 34; }
+                slots.Add(new Slot { Id = Sound, X = x, W = 34 }); x += 34; slots.Add(new Slot { Id = Time, X = x, W = 56 }); x += 56; statusW = x + pad - statusX; total = x + pad;
             }
-            total = x + pad; float max = win.W / S - 40; fit = total > max ? max / total : 1;
+            else total = Math.Max(H, mainW);
+            float max = win.W / S - 40; fit = total > max ? max / total : 1;
         }
         float LocalX(int px) { return (px - win.W / 2f) / (S * fit) + total / 2; }
         float LocalY(int py) { return HH + (py - win.Y - win.H) / (S * fit); }
         int ScreenX(float x) { return (int)((x - total / 2) * S * fit + win.W / 2f); }
-        int Top { get { return win.Y + win.H - (int)((Under + H) * S * fit); } }
+        int Top { get { return win.Y + win.H - (int)((Under + H + 5) * S * fit); } }
         float Center(int id) { foreach (var s in slots) if (s.Id == id) return s.X + s.W / 2; return total / 2; }
 
         /// <summary>0..n-1 app, 1000 fölött a rendszergombok, -1 semmi.</summary>
@@ -361,23 +352,23 @@ namespace Suttogas
             if (id < 0) return "";
             switch (id)
             {
-                case Start: return "Start";
-                case Tray: return hidden.State != 0 ? "" : "Hidden icons";
-                case Lang: { string n = Culture(LangId()).EnglishName; int b = n.IndexOf(" ("); return b > 0 ? n.Substring(0, b) : n; }
-                case Sound: return "Volume " + Math.Round(volume * 100) + "%";
-                case Time: return DateTime.Now.ToString("dddd, MMMM d", En);
+                case Start: return L.T("Start");
+                case Tray: return hidden.State != 0 ? "" : L.T("Hidden icons");
+                case Lang: { var u = Culture(LangId()); string n = L.Now == 0 ? u.EnglishName : L.Cap(u.NativeName); int b = n.IndexOf(" ("); return b > 0 ? n.Substring(0, b) : n; }
+                case Sound: return muted ? L.T("Muted") : L.F("Volume {0}%", Math.Round(volume * 100));
+                case Time: return L.Day(DateTime.Now);
             }
-            return id < apps.Count && !IsActive(apps[id]) ? apps[id].Name : "";
+            return id < apps.Count ? apps[id].Name : "";
         }
 
         IntPtr Message(IntPtr h, uint m, IntPtr w, IntPtr l)
         {
             if (m == 0x21) return (IntPtr)3;
-            if (m == 0x20A) { if (hot == Sound) { Volume.Set(volume + ((short)(((long)w >> 16) & 0xFFFF) > 0 ? 0.02f : -0.02f)); volume = Volume.Get(); dirty = true; } return IntPtr.Zero; }
+            if (m == 0x20A) { if (hot == Sound) { Volume.Set(volume + ((short)(((long)w >> 16) & 0xFFFF) > 0 ? 0.02f : -0.02f)); if (muted) { Volume.Muted = false; muted = false; } volume = Volume.Get(); dirty = true; } return IntPtr.Zero; }
             if (m == 0x202 || m == 0x205 || m == 0x208)
             {
-                Layout(); int i = At(LocalX(win.X + N.LoX(l))); dirty = true;
-                if (LocalY(win.Y + N.HiY(l)) < HH - Under - H) return IntPtr.Zero;
+                Layout(); int i = At(LocalX(win.X + N.LoX(l))); dirty = true; if (LocalY(win.Y + N.HiY(l)) < HH - Under - H - 5) return IntPtr.Zero;
+                peek.Hide(); peekOff = true; // kattintás után addig nem jön elő, amíg az egér másik gombra nem megy
                 if (m == 0x205) { Menu(i); return IntPtr.Zero; }
                 if (i >= 0 && i < apps.Count) { if (m == 0x208) Launch(apps[i]); else Press(apps[i]); return IntPtr.Zero; }
                 switch (i)
@@ -386,6 +377,7 @@ namespace Suttogas
                     case Tray: hidden.Toggle(ScreenX(Center(Tray)), Top); break;
                     case Lang: NextLang(); scanAt = Now - 350; break;
                     case Sound: Combo(0x5B, 0x41); break; // Win+A: gyorsbeállítások
+                    case Time: Combo(0x5B, 0x4E); break; // Win+N: naptár és értesítések
                 }
                 return IntPtr.Zero;
             }
@@ -397,15 +389,14 @@ namespace Suttogas
             var a = i >= 0 && i < apps.Count ? apps[i] : null; IntPtr m = N.CreatePopupMenu();
             if (a != null)
             {
-                N.AppendMenuW(m, 0, (IntPtr)1, a.Wins.Count > 0 ? "New window" : "Open");
-                N.AppendMenuW(m, 0, (IntPtr)2, a.Pinned ? "Unpin from dock" : "Pin to dock");
-                if (a.Wins.Count > 0) N.AppendMenuW(m, 0, (IntPtr)3, a.Wins.Count > 1 ? "Close all windows" : "Close window");
+                N.AppendMenuW(m, 0, (IntPtr)1, L.T(a.Wins.Count > 0 ? "New window" : "Open"));
+                N.AppendMenuW(m, 0, (IntPtr)2, L.T(a.Pinned ? "Unpin from dock" : "Pin to dock"));
+                if (a.Wins.Count > 0) N.AppendMenuW(m, 0, (IntPtr)3, L.T(a.Wins.Count > 1 ? "Close all windows" : "Close window"));
                 N.AppendMenuW(m, 0x800, IntPtr.Zero, null);
             }
-            N.AppendMenuW(m, HideTaskbar ? 0 : 8u, (IntPtr)4, "Show Windows taskbar");
-            N.AppendMenuW(m, 0, (IntPtr)5, "Dock settings");
-            N.POINT p; N.GetCursorPos(out p); menu = true;
-            N.SetForegroundWindow(win.Hwnd);
+            N.AppendMenuW(m, HideTaskbar ? 0 : 8u, (IntPtr)4, L.T("Show Windows taskbar"));
+            N.AppendMenuW(m, 0, (IntPtr)5, L.T("Dock settings"));
+            N.POINT p; N.GetCursorPos(out p); menu = true; N.SetForegroundWindow(win.Hwnd);
             int c = N.TrackPopupMenu(m, 0x100 | 0x20 | 0x4, p.X, Top - (int)(6 * S), 0, win.Hwnd, IntPtr.Zero);
             N.DestroyMenu(m); menu = false; dirty = true;
             if (c == 1) Launch(a);
@@ -417,108 +408,40 @@ namespace Suttogas
         void Sort() { var l = new List<App>(); foreach (var a in apps) if (a.Pinned) l.Add(a); foreach (var a in apps) if (!a.Pinned) l.Add(a); apps.Clear(); apps.AddRange(l); }
 
         // ---------- rajz ----------
-        static float Clamp(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-        static Color Mix(Color a, Color b, float t) { return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t)); }
-        SolidBrush Ink(float a, Color c) { br.Color = Color.FromArgb((int)(255 * Clamp(a)), c); return br; }
-        void Box(float x, float y, float w, float h, float r)
-        {
-            r = Math.Max(0.1f, Math.Min(r, Math.Min(w, h) / 2)); float d = r * 2; path.Reset();
-            path.AddArc(x, y, d, d, 180, 90); path.AddArc(x + w - d, y, d, d, 270, 90); path.AddArc(x + w - d, y + h - d, d, d, 0, 90); path.AddArc(x, y + h - d, d, d, 90, 90); path.CloseFigure();
-        }
-        /// <summary>Egy lapka: puha árnyék, sötét felület, hajszálvékony perem.</summary>
-        void Plate(float x, float y, float w, float h, float r, Color c, float a)
-        {
-            if (a < 0.02f) return; var g = win.G; pen.Width = 1.4f;
-            for (int i = 5; i >= 0; i--) { Box(x - i, y - i + 0.3f * i, w + 2 * i, h + 2 * i, r + i); pen.Color = Color.FromArgb((int)(a * 7 * (6 - i)), 0, 0, 0); g.DrawPath(pen, path); }
-            Box(x, y, w, h, r); g.FillPath(Ink(a * 0.95f, c), path);
-            pen.Width = 1; pen.Color = Color.FromArgb((int)(a * 24), 255, 255, 255); Box(x + 0.5f, y + 0.5f, w - 1, h - 1, r - 0.5f); g.DrawPath(pen, path);
-        }
-        /// <summary>A lapkák középről kifelé, egymás után érkeznek.</summary>
-        float Lift(float x) { float d = total < 1 ? 0 : Math.Abs(x / total - 0.5f) * 2, u = rise.X / 100; return (1 - Math.Min(1.05f, u * (1 + 0.45f * d) - 0.45f * d)) * (H + Under + 8); }
-
         void Draw()
         {
-            var g = win.G; var white = Color.White; float z = S * fit;
-            g.ResetTransform(); g.ResetClip(); g.Clear(Color.Transparent); g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.TranslateTransform(win.W / 2f, win.H); g.ScaleTransform(z, z); g.TranslateTransform(-total / 2, -HH);
-            float y0 = HH - Under - H;
-            if (Look == 1)
-            {
-                float y = y0 + Lift(total / 2); Plate(0, y - 5, total, H + 10, 20, Ground, 1);
-                pen.Color = Color.FromArgb(24, 255, 255, 255);
-                if (StartButton && apps.Count > 0) { float lx = slots[1].X - 6.5f; g.DrawLine(pen, lx, y + 13, lx, y + H - 13); }
-                if (Status) g.DrawLine(pen, statusX - 6.5f, y + 13, statusX - 6.5f, y + H - 13);
-            }
-            else if (Status) Plate(statusX, y0 + Lift(statusX + statusW / 2), statusW, H, R, Ground, 1);
-
+            float z = S * fit; if (ink == null || ink.S != z) { if (ink != null) ink.Free(); ink = new Ink(win, z); }
+            ink.Begin(); var g = win.G; g.InterpolationMode = InterpolationMode.HighQualityBicubic; ink.Shift(win.W / 2f / z - total / 2, win.H / z - HH);
+            float u = rise.X / 100, y0 = HH - Under - H, y1 = y0 + (1 - Math.Min(1.04f, u)) * (H + Under + 16), y2 = y0 + (1 - Math.Min(1.04f, u * 1.18f - .18f)) * (H + Under + 16); if (Look == 1) y2 = y1;
+            if (Look == 1) ink.Glass(0, y1 - 5, total, H + 10, 21, 1); else { if (mainW > 0) ink.Glass(0, y1 - 5, mainW, H + 10, 21, 1); if (Status) ink.Glass(statusX, y2 - 5, statusW, H + 10, 21, 1); }
+            if (StartButton && apps.Count > 0) { float lx = slots[1].X - 6.5f; ink.Line(lx, y1 + 14, lx, y1 + H - 14, .13f); }
+            if (Status && Look == 1 && mainW > 0) ink.Line(statusX - 1.5f, y1 + 14, statusX - 1.5f, y1 + H - 14, .13f);
             foreach (var s in slots)
             {
-                float cx = s.X + s.W / 2, y = y0 + (Look == 1 ? Lift(total / 2) : s.Id >= Tray ? Lift(statusX + statusW / 2) : Lift(cx));
-                if (s.Id < apps.Count) { Tile(apps[s.Id], s, y); continue; }
-                float hv = sysHot[s.Id == Start ? 4 : s.Id - Tray], ink = 0.78f + 0.22f * hv;
-                if (s.Id == Start)
-                {
-                    if (Look != 1) Plate(s.X, y, H, H, R, Mix(Ground, white, 0.1f * hv), 1); else Glow(s.X, y, H, H, hv, R);
-                    for (int i = 0; i < 4; i++) { Box(cx - 8.25f + (i % 2) * 8.75f, y + H / 2 - 8.25f + (i / 2) * 8.75f, 7.75f, 7.75f, 1.8f); g.FillPath(Ink(ink, white), path); }
-                    continue;
-                }
-                if (s.Id != Time) Glow(s.X, y + 6, s.W, H - 12, hv, 10); // az óra csak kijelző
-                var box = new RectangleF(s.X, y, s.W, H);
-                if (s.Id == Tray) g.DrawString("\uE70E", fSmallIcon, Ink(ink, white), box, center);
-                else if (s.Id == Lang) g.DrawString(lang, fName, Ink(ink, white), box, center);
-                else if (s.Id == Sound) g.DrawString(volume < 0.005f ? "\uE74F" : volume < 0.34f ? "\uE993" : volume < 0.67f ? "\uE994" : "\uE995", fIcon, Ink(ink, white), box, center);
-                else
-                {
-                    g.DrawString(clock, fName, Ink(0.92f + 0.08f * hv, white), new RectangleF(s.X, y + 7, s.W, 17), center);
-                    g.DrawString(DateTime.Now.ToString("MMM d", En), fDate, Ink(0.55f + 0.2f * hv, white), new RectangleF(s.X, y + 23, s.W, 15), center);
-                }
+                float cx = s.X + s.W / 2, y = s.Id >= Tray ? y2 : y1; if (s.Id < apps.Count) { Tile(apps[s.Id], s, y); continue; }
+                float hv = sysHot[s.Id == Start ? 4 : s.Id - Tray], a = .8f + .2f * hv; ink.Fill(s.X + (s.Id == Start ? 2 : 0), y + (s.Id == Start ? 2 : 5), s.W - (s.Id == Start ? 4 : 0), H - (s.Id == Start ? 4 : 10), 13, .1f * hv);
+                if (s.Id == Start) for (int i = 0; i < 4; i++) ink.Fill(cx - 8.25f + (i % 2) * 8.75f, y + H / 2 - 8.25f + (i / 2) * 8.75f, 7.75f, 7.75f, 2.2f, a);
+                else if (s.Id == Tray) ink.Str("\uE70E", Ui.IconS, a, s.X, y, s.W, H, Al.Center);
+                else if (s.Id == Lang) ink.Str(lang, Ui.Bold, a, s.X, y, s.W, H, Al.Center);
+                else if (s.Id == Sound) ink.Str(muted || volume < 0.005f ? "\uE74F" : volume < 0.34f ? "\uE993" : volume < 0.67f ? "\uE994" : "\uE995", Ui.IconM, a, s.X, y, s.W, H, Al.Center);
+                else { ink.Str(clock, Ui.Bold, .94f, s.X, y + 7, s.W, 17, Al.Center); ink.Str(L.Date(DateTime.Now), Ui.Small, .6f + .2f * hv, s.X, y + 23, s.W, 15, Al.Center); }
             }
-
             if (label > 0.02f && labelText != "")
             {
-                float tw = Math.Min(280, g.MeasureString(labelText, fName, 600, center).Width) + 22, ly = y0 - 38 - (Look == 1 ? 5 : 0) + (1 - label) * 5;
-                Plate(labelX - tw / 2, ly, tw, 28, 10, Ground, label);
-                g.DrawString(labelText, fName, Ink(label, white), new RectangleF(labelX - tw / 2 + 8, ly, tw - 16, 28), center);
+                float tw = Math.Min(280, ink.Width(labelText, Ui.Bold) + 26); ink.Glass(labelX - tw / 2, y0 - 50 + (1 - label) * 5, tw, 30, 15, label, .4f); ink.Str(labelText, Ui.Bold, label, labelX - tw / 2 + 8, y0 - 50 + (1 - label) * 5, tw - 16, 30, Al.Center);
             }
-            win.Present((byte)(255 * Clamp(rise.X / 45)));
+            ink.End(rise.X / 45);
         }
 
-        void Glow(float x, float y, float w, float h, float a, float r) { if (a < 0.02f) return; Box(x, y, w, h, r); win.G.FillPath(Ink(0.1f * a, Color.White), path); }
-
+        /// <summary>Egy app: az egér alatt az ikon kiemelkedik. Pont jelzi, ha fut, színes vonal, ha éppen azt használod.</summary>
         void Tile(App a, Slot s, float y)
         {
-            var g = win.G; var c = Mix(Mix(Ground, Color.White, 0.1f * a.Hot), rh.Accent, 0.2f * a.Open);
-            y -= 2 * a.Hot; float shown = Look == 0 ? 1 : a.Open;
-            Box(s.X, y, s.W, H, R); g.FillPath(Ink(0.01f, Ground), path); // a rés a rajz körül is kattintható
-            if (Look == 1) { Glow(s.X, y, s.W, H, Math.Max(a.Hot, a.Open * 0.9f), R); }
-            else { if (Look == 2) Plate(s.X, y, s.W, H, R, Ground, 0.9f * a.Hot * (1 - a.Open)); Plate(s.X, y, s.W, H, R, c, shown); }
-
-            float hop = (float)Math.Abs(Math.Sin(a.Jump * Math.PI * 2)) * 9 * (1 - a.Jump), px = IconPx * (1 + 0.08f * a.Hot);
-            float ix = s.X + H / 2 - px / 2, iy = y + H / 2 - 1.5f * a.Run * (1 - a.Open) - px / 2 - hop;
-            if (a.Icon == null)
-            {
-                Box(ix, iy, px, px, 8); g.FillPath(Ink(0.22f, rh.Accent), path);
-                g.DrawString(a.Name.Substring(0, 1).ToUpperInvariant(), fName, Ink(1, rh.Accent), new RectangleF(ix, iy, px, px), center);
-            }
-            else if (Mono) Gray(a.Icon, ix, iy, px, Math.Max(a.Hot, a.Open));
-            else g.DrawImage(a.Icon, ix, iy, px, px);
-
-            // Futó app: pont az ikon alatt, több ablaknál kettő.
-            float dots = a.Run * (1 - a.Open);
-            if (dots > 0.02f)
-            {
-                bool two = a.Wins.Count > 1; float mx = s.X + H / 2, my = y + H - 6.5f;
-                if (Look == 2) for (int i = 0; i < (two ? 2 : 1); i++) g.FillEllipse(Ink(0.35f * dots, Color.Black), mx - 2.5f + (two ? (i == 0 ? -3 : 3) : 0), my - 1, 5, 5); // világos háttéren is látszik
-                for (int i = 0; i < (two ? 2 : 1); i++) g.FillEllipse(Ink(0.7f * dots, Color.White), mx - 1.5f + (two ? (i == 0 ? -3 : 3) : 0), my, 3, 3);
-            }
-            if (a.Open > 0.05f)
-            {
-                var st = g.Save(); g.SetClip(new RectangleF(s.X, y, s.W - 6, H), CombineMode.Intersect);
-                g.DrawString(a.Name, fName, Ink(a.Open * a.Open, Color.White), new RectangleF(s.X + H - 4, y, a.TextW + 1, H), left);
-                g.Restore(st);
-            }
+            var g = win.G; ink.Fill(s.X, y, s.W, H, 13, .01f, Color.Black); ink.Fill(s.X + 2, y + 2, s.W - 4, H - 4, 13, .09f * a.Open);
+            float hop = (float)Math.Abs(Math.Sin(a.Jump * Math.PI * 2)) * 9 * (1 - a.Jump), px = IconPx * (1 + .2f * a.Hot), ix = s.X + H / 2 - px / 2, iy = y + H / 2 - 2.5f * a.Run + IconPx / 2 - px - hop + 1;
+            if (a.Icon == null) { ink.Fill(ix, iy, px, px, 8, .22f, Ui.Tone(rh.Accent)); ink.Str(a.Name.Substring(0, 1).ToUpperInvariant(), Ui.Bold, 1, Ui.Tone(rh.Accent), ix, iy, px, px, Al.Center); }
+            else if (Mono) Gray(a.Icon, ix, iy, px, Math.Max(a.Hot, a.Open)); else g.DrawImage(a.Icon, ix, iy, px, px);
+            if (a.Run < .02f) return; float w = 4 + (a.Wins.Count > 1 ? 5 : 0) * (1 - a.Open) + 10 * a.Open; ink.Fill(s.X + H / 2 - w / 2, y + H - 6, w, 3, 1.5f, a.Run * (.55f + .45f * a.Open), Ui.Mix(Ui.Fg, Ui.Tone(rh.Accent), a.Open));
         }
-
         /// <summary>Egyszínű ikon, amely rámutatáskor kapja vissza a színeit.</summary>
         void Gray(Bitmap b, float x, float y, float px, float color)
         {

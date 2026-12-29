@@ -145,7 +145,7 @@ namespace Suttogas
                 if (file == null) using (var o = new MemoryStream()) { b.Save(o, ImageFormat.Png); file = o.ToArray(); }
                 if (file.Length > MaxImages) return null;
                 string id; using (var md = MD5.Create()) id = Convert.ToBase64String(md.ComputeHash(file));
-                return new Item { Name = "Image  " + b.Width + " × " + b.Height, Key = "image " + b.Width + "x" + b.Height, Id = id, Png = file, Icon = Thumb(b), Clip = true, IconTried = true };
+                return new Item { Name = b.Width + " × " + b.Height, Key = "image " + b.Width + "x" + b.Height, Id = id, Png = file, Icon = Thumb(b), Clip = true, IconTried = true };
             }
         }
 

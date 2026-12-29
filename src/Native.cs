@@ -86,7 +86,14 @@ namespace Suttogas
         public static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, IntPtr pos, ref SIZE sz, IntPtr src, ref POINT sp, int key, ref BLEND b, uint f);
         [DllImport("user32")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte a, uint f);
         [DllImport("user32")]
-        public static extern IntPtr SetWinEventHook(uint a, uint b, IntPtr mod, WinEventProc p, uint pid, uint tid, uint f);
+        public static extern bool UnhookWinEvent(IntPtr h);
+        [DllImport("kernel32")] static extern IntPtr GetCurrentProcess(); [DllImport("kernel32")] static extern bool TerminateProcess(IntPtr p, uint code);
+        /// <summary>
+        /// A legutolsó lépés, amikor már minden vissza van állítva és el van mentve. A .NET szokásos leállása közben még
+        /// érkezhet hívás a Windowstól (ablakváltás, hang, média), és az hibaablakot dobna (0xc0020001).
+        /// </summary>
+        public static void End(int code) { TerminateProcess(GetCurrentProcess(), (uint)code); }
+        [DllImport("user32")] public static extern IntPtr SetWinEventHook(uint a, uint b, IntPtr mod, WinEventProc p, uint pid, uint tid, uint f);
         [DllImport("user32")] public static extern IntPtr CreatePopupMenu();
         [DllImport("user32", CharSet = CharSet.Unicode)] public static extern bool AppendMenuW(IntPtr m, uint f, IntPtr id, string s);
         [DllImport("user32")] public static extern int TrackPopupMenu(IntPtr m, uint f, int x, int y, int r, IntPtr h, IntPtr rc);
@@ -112,6 +119,14 @@ namespace Suttogas
         [DllImport("uxtheme", EntryPoint = "#135")] public static extern int SetPreferredAppMode(int m);
         [DllImport("uxtheme", EntryPoint = "#136")] public static extern void FlushMenuThemes();
 
+        [StructLayout(LayoutKind.Sequential)] struct LASTIN { public int size; public uint time; }
+        [DllImport("user32")] static extern bool GetLastInputInfo(ref LASTIN l);
+        [DllImport("user32")] static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
+        [DllImport("user32")] static extern bool CloseDesktop(IntPtr h);
+        /// <summary>Az utolsó egér- vagy billentyűmozdulat ideje (Environment.TickCount szerint).</summary>
+        public static int LastInput() { var l = new LASTIN { size = 8 }; GetLastInputInfo(ref l); return (int)l.time; }
+        /// <summary>Zárolt vagy éppen jelszót kérő képernyő.</summary>
+        public static bool Locked() { IntPtr d = OpenInputDesktop(0, false, 1); if (d == IntPtr.Zero) return true; CloseDesktop(d); return Text(GetForegroundWindow()) == "" && Class(GetForegroundWindow()) == "Windows.UI.Core.CoreWindow"; }
         public static string Text(IntPtr h) { var s = new StringBuilder(300); GetWindowTextW(h, s, 300); return s.ToString(); }
         public static string Class(IntPtr h) { var s = new StringBuilder(100); GetClassNameW(h, s, 100); return s.ToString(); }
         public static int LoX(IntPtr l) { return (short)((long)l & 0xFFFF); }
@@ -138,12 +153,15 @@ namespace Suttogas
         static IntPtr Dispatch(IntPtr h, uint m, IntPtr w, IntPtr l)
         {
             Layer t;
-            if (map.TryGetValue(h, out t) && t.Handler != null) return t.Handler(h, m, w, l);
-            return N.DefWindowProcW(h, m, w, l);
+            if (!map.TryGetValue(h, out t)) return N.DefWindowProcW(h, m, w, l);
+            if (m == 0x47 && t.Back != null) t.Back.Follow(h, (uint)Marshal.ReadInt32(l, IntPtr.Size * 2 + 16)); // WINDOWPOS.flags
+            return t.Handler != null ? t.Handler(h, m, w, l) : N.DefWindowProcW(h, m, w, l);
         }
 
-        public Layer(string title, int ex, int x, int y, int w, int h, bool surface)
+        public readonly Backdrop Back; // az élő üveg a tartalom alatt
+        public Layer(string title, int ex, int x, int y, int w, int h, bool surface, bool glass = false)
         {
+            if (glass) Back = Backdrop.Make(ex, x, y, w, h);
             var inst = N.GetModuleHandleW(null);
             if (!registered)
             {
@@ -153,7 +171,7 @@ namespace Suttogas
             }
             X = x; Y = y; W = w; H = h;
             Hwnd = N.CreateWindowExW(ex | N.EX_LAYERED | ((ex & 0x40000) != 0 ? 0 : N.EX_TOOL), // 0x40000: rendes app, látszik a tálcán
-                "SuttogasLayer", title, 0x80000000u, x, y, w, h, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+                "SuttogasLayer", title, 0x80000000u, x, y, w, h, Back == null ? IntPtr.Zero : Back.Hwnd, IntPtr.Zero, inst, IntPtr.Zero);
             map[Hwnd] = this;
             if (surface) Alloc();
         }
@@ -181,6 +199,8 @@ namespace Suttogas
             N.SelectObject(dc, old); N.DeleteObject(dib); N.DeleteDC(dc);
         }
 
+        /// <summary>Az eddig kirajzolt kép egy darabjának másolata.</summary>
+        public void Copy(Graphics to, int x, int y, int w, int h) { to.DrawImage(bmp, new Rectangle(0, 0, w, h), x, y, w, h, GraphicsUnit.Pixel); }
         public void Resize(int w, int h) { Free(); W = w; H = h; Alloc(); }
 
         public void Present(byte alpha)
@@ -189,7 +209,7 @@ namespace Suttogas
             var s = new N.SIZE { W = W, H = H };
             var p = new N.POINT();
             var b = new N.BLEND { Alpha = alpha, Format = 1 };
-            N.UpdateLayeredWindow(Hwnd, IntPtr.Zero, IntPtr.Zero, ref s, dc, ref p, 0, ref b, 2);
+            N.UpdateLayeredWindow(Hwnd, IntPtr.Zero, IntPtr.Zero, ref s, dc, ref p, 0, ref b, 2); if (Back != null) Back.Fade(alpha / 255f);
         }
 
         public void Dispose() { Free(); }

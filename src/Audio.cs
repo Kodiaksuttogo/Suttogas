@@ -56,6 +56,12 @@ namespace Suttogas
         [PreserveSig] int SetMasterVolumeLevelScalar(float v, ref Guid ctx);
         [PreserveSig] int GetMasterVolumeLevel(out float db);
         [PreserveSig] int GetMasterVolumeLevelScalar(out float v);
+        [PreserveSig] int SetChannelVolumeLevel(uint ch, float db, ref Guid ctx);
+        [PreserveSig] int SetChannelVolumeLevelScalar(uint ch, float v, ref Guid ctx);
+        [PreserveSig] int GetChannelVolumeLevel(uint ch, out float db);
+        [PreserveSig] int GetChannelVolumeLevelScalar(uint ch, out float v);
+        [PreserveSig] int SetMute(int on, ref Guid ctx);
+        [PreserveSig] int GetMute(out int on);
     }
 
     static class Volume
@@ -73,6 +79,11 @@ namespace Suttogas
             float v = 0; var e = Open();
             if (e != null) { e.GetMasterVolumeLevelScalar(out v); Marshal.ReleaseComObject(e); }
             return v;
+        }
+        public static bool Muted
+        {
+            get { int on = 0; var e = Open(); if (e != null) { e.GetMute(out on); Marshal.ReleaseComObject(e); } return on != 0; }
+            set { var e = Open(); var g = Guid.Empty; if (e != null) { e.SetMute(value ? 1 : 0, ref g); Marshal.ReleaseComObject(e); } }
         }
         public static void Set(float v)
         {
@@ -92,6 +103,8 @@ namespace Suttogas
         public readonly float[] Level = new float[Bands];
         public volatile int BeatNo;
         public volatile bool Capturing;
+        public MoodSense Mood; // csak a Stage kéri
+        float[] mono = new float[0];
         volatile bool wanted, quit;
         readonly AutoResetEvent wake = new AutoResetEvent(false);
 
@@ -198,6 +211,7 @@ namespace Suttogas
             int count = frames * ch; samples += frames;
             if (tmpF.Length < count) { tmpF = new float[count]; tmpS = new short[count]; }
             if (!silent) { if (bits == 32) Marshal.Copy(data, tmpF, 0, count); else Marshal.Copy(data, tmpS, 0, count); }
+            if (Mood != null && mono.Length < frames) mono = new float[frames];
             for (int f = 0; f < frames; f++)
             {
                 float s = 0;
@@ -207,8 +221,9 @@ namespace Suttogas
                     for (int c = 0; c < c2; c++) s += bits == 32 ? tmpF[f * ch + c] : tmpS[f * ch + c] / 32768f;
                     s /= c2;
                 }
-                ring[head] = s; head = (head + 1) & (Size - 1);
+                ring[head] = s; head = (head + 1) & (Size - 1); if (Mood != null) mono[f] = s;
             }
+            if (Mood != null) Mood.Feed(mono, frames, hz);
         }
 
         void Analyze()

@@ -90,6 +90,13 @@ namespace Suttogas
             finally { CloseHandle(p); }
         }
 
+        /// <summary>Egy futó program exe fájljának útja, vagy null.</summary>
+        public static string PathOf(uint pid)
+        {
+            IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return null;
+            int n = 600; var s = new StringBuilder(600); bool ok = QueryFullProcessImageNameW(p, 0, s, ref n); CloseHandle(p); return ok ? s.ToString() : null;
+        }
+
         static string WindowApp(IntPtr h)
         {
             var iid = typeof(IPropertyStore).GUID; IPropertyStore st;

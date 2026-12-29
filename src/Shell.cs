@@ -11,7 +11,8 @@ namespace Suttogas
     static class Cfg
     {
         static readonly Dictionary<string, string> d = new Dictionary<string, string>();
-        static string path;
+        static string path; /// <summary>Még nincs mentett beállítás: friss telepítés.</summary>
+        public static bool Fresh { get { return d.Count == 0; } }
         public static void Load(string dir)
         {
             path = Path.Combine(dir, "suttogas.ini");
@@ -30,7 +31,13 @@ namespace Suttogas
             if (d.TryGetValue(k, out was) && was == s) return;
             d[k] = s;
             var l = new List<string>(); foreach (var p in d) l.Add(p.Key + "=" + p.Value);
-            try { File.WriteAllLines(path, l.ToArray()); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            Write(path, l.ToArray());
+        }
+        /// <summary>Előbb külön fájlba ír, hogy egy áramszünet ne vihesse el a régi tartalmat.</summary>
+        public static bool Write(string file, string[] lines)
+        {
+            try { File.WriteAllLines(file + ".uj", lines); if (File.Exists(file)) File.Replace(file + ".uj", file, null); else File.Move(file + ".uj", file); return true; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try { File.WriteAllLines(file, lines); File.Delete(file + ".uj"); return true; } catch (IOException) { } catch (UnauthorizedAccessException) { } return false; // vírusirtó vagy szinkronprogram foghatja a fájlt
         }
     }
 

@@ -35,13 +35,17 @@ namespace Suttogas
         {
             if (sf.Alignment == StringAlignment.Near) box.Width = Math.Min(box.Width, Width(t, f, sf) + 3);
             int w = (int)Math.Ceiling(box.Width * S), h = (int)Math.Ceiling(box.Height * S); if (w < 1 || h < 1 || t.Length == 0) return;
+            int alpha = c.A; if (alpha < 250) c = Color.FromArgb(255, c); bool dark = c.R * 3 + c.G * 6 + c.B < 1100;
             string key = c.ToArgb() + "|" + f.Name + f.Size + "|" + w + "|" + h + "|" + (int)sf.Alignment + "|" + t; Bitmap b;
-            if (!done.TryGetValue(key, out b)) { if (done.Count > 80) Clear(); done[key] = b = Make(t, f, c, w, h, sf); }
+            if (!done.TryGetValue(key, out b)) { if (done.Count > 160) Clear(); done[key] = b = Make(t, f, c, w, h, sf, dark); }
             var m = to.Transform; var e = m.Elements; to.ResetTransform();
-            to.DrawImageUnscaled(b, (int)Math.Round(box.X * e[0] + e[4]), (int)Math.Round(box.Y * e[3] + e[5])); to.Transform = m; m.Dispose();
+            int px = (int)Math.Round(box.X * e[0] + e[4]), py = (int)Math.Round(box.Y * e[3] + e[5]);
+            if (alpha >= 250) to.DrawImageUnscaled(b, px, py); else { fade.Matrix33 = alpha / 255f; ia.SetColorMatrix(fade); to.DrawImage(b, new Rectangle(px, py, w, h), 0, 0, w, h, GraphicsUnit.Pixel, ia); }
+            to.Transform = m; m.Dispose();
         }
 
-        Bitmap Make(string t, Font f, Color c, int w, int h, StringFormat sf)
+        readonly ImageAttributes ia = new ImageAttributes(); readonly ColorMatrix fade = new ColorMatrix();
+        Bitmap Make(string t, Font f, Color c, int w, int h, StringFormat sf, bool dark)
         {
             Pad(w * K, h * K); g.Clear(Color.Transparent); g.DrawString(t, Big(f), Brushes.White, new RectangleF(0, 0, w * K, h * K), sf); g.Flush();
             var d = pad.LockBits(new Rectangle(0, 0, w * K, h * K), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb); int stride = d.Stride; Marshal.Copy(d.Scan0, src, 0, stride * h * K); pad.UnlockBits(d);
@@ -49,7 +53,7 @@ namespace Suttogas
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
             {
                 int sum = 0; for (int j = 0; j < K; j++) for (int i = 0, p = (y * K + j) * stride + x * K * 4 + 3; i < K; i++, p += 4) sum += src[p];
-                if (sum == 0) continue; int a = lift[sum / (K * K)] * c.A / 255, q = (y * w + x) * 4;
+                if (sum == 0) continue; int a = (dark ? sum / (K * K) : lift[sum / (K * K)]) * c.A / 255, q = (y * w + x) * 4;
                 o[q] = (byte)(c.B * a / 255); o[q + 1] = (byte)(c.G * a / 255); o[q + 2] = (byte)(c.R * a / 255); o[q + 3] = (byte)a;
             }
             var b = new Bitmap(w, h, PixelFormat.Format32bppPArgb); b.SetResolution(96, 96); d = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);

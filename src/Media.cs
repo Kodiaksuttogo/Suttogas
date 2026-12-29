@@ -15,7 +15,7 @@ namespace Suttogas
     class Track
     {
         public string Title = "", Artist = "", Source = "";
-        public Bitmap Cover, CoverSmall;
+        public Bitmap Cover, CoverSmall; public byte[] Raw; // Raw: az eredeti kép, csak a Stage tartja meg
         public Color Accent = Media.DefaultAccent;
     }
 
@@ -27,7 +27,7 @@ namespace Suttogas
 
         public volatile Track Current;
         public volatile bool Playing;
-        public volatile int Version;
+        public volatile int Version; public static bool KeepRaw;
         long posTicks, endTicks, stamp;
         readonly object gate = new object();
         readonly Queue<KeyValuePair<Cmd, long>> queue = new Queue<KeyValuePair<Cmd, long>>();
@@ -42,7 +42,8 @@ namespace Suttogas
             t.Start();
         }
 
-        public void Send(Cmd c, long arg) { lock (gate) queue.Enqueue(new KeyValuePair<Cmd, long>(c, arg)); wake.Set(); }
+        long seekAt; // tekerés után a Windows még egy ideig a régi helyet mondja
+        public void Send(Cmd c, long arg) { if (c == Cmd.Seek) { long now = DateTime.UtcNow.Ticks; Interlocked.Exchange(ref seekAt, now); Interlocked.Exchange(ref posTicks, arg); Interlocked.Exchange(ref stamp, now); } lock (gate) queue.Enqueue(new KeyValuePair<Cmd, long>(c, arg)); wake.Set(); }
         public void Quit() { quit = true; wake.Set(); }
 
         public double Duration { get { return Interlocked.Read(ref endTicks) / 1e7; } }
@@ -90,8 +91,7 @@ namespace Suttogas
                         Playing = s.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                         var tl = s.GetTimelineProperties();
                         Interlocked.Exchange(ref endTicks, tl.EndTime.Ticks);
-                        Interlocked.Exchange(ref posTicks, tl.Position.Ticks);
-                        Interlocked.Exchange(ref stamp, tl.LastUpdatedTime.UtcTicks);
+                        long moved = Interlocked.Read(ref seekAt); if (tl.LastUpdatedTime.UtcTicks >= moved || DateTime.UtcNow.Ticks - moved > 25000000) { Interlocked.Exchange(ref posTicks, tl.Position.Ticks); Interlocked.Exchange(ref stamp, tl.LastUpdatedTime.UtcTicks); }
 
                         var p = Wait(s.TryGetMediaPropertiesAsync());
                         string k = s.SourceAppUserModelId + "|" + p.Title + "|" + p.Artist;
@@ -100,8 +100,8 @@ namespace Suttogas
                         {
                             // A borító gyakran később érkezik meg, mint a cím, ezért párszor újra megnézi.
                             retryCover = fresh ? 4 : retryCover - 1;
-                            var t = new Track { Title = p.Title, Artist = Clean(p.Artist), Source = SourceName(s.SourceAppUserModelId) };
-                            if (p.Thumbnail != null) try { LoadCover(t, p.Thumbnail); } catch (Exception) { }
+                            var t = new Track { Title = p.Title, Artist = Clean(p.Artist), Source = SourceName(s.SourceAppUserModelId, p.Title) };
+                            if (p.Thumbnail != null) try { LoadCover(t, p.Thumbnail, t.Source == "Spotify"); } catch (Exception) { }
                             if (fresh || t.Cover != null) { Current = t; Version++; }
                             key = k;
                         }
@@ -153,15 +153,15 @@ namespace Suttogas
         {
             uint pid; N.GetWindowThreadProcessId(h, out pid);
             try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) return p.ProcessName.ToLowerInvariant(); }
-            catch (ArgumentException) { return "?"; }
+            catch (ArgumentException) { return "?"; } catch (InvalidOperationException) { return "?"; }
         }
 
-        string SourceName(string app)
+        string SourceName(string app, string song)
         {
             string l = (app ?? "").ToLowerInvariant();
             if (l.Contains("spotify")) return "Spotify";
             if (l.Contains("youtube") || l.Contains("cinhimbnkkaeohfgghhklpknlkffjgod")) { ytApp = app; return "YouTube Music"; }
-            bool music = false, video = false;
+            bool music = false, video = false, web = false;
             N.EnumWindows((h, p) =>
             {
                 // Csak a böngészők ablakcíme számít, és csak ha a zene nem egy másik .exe-ből szól.
@@ -170,9 +170,10 @@ namespace Suttogas
                 if (cls != "Chrome_WidgetWin_1" && cls != "MozillaWindowClass") return true;
                 if (l.EndsWith(".exe") && !l.Contains(ProcessName(h))) return true;
                 string t = N.Text(h);
-                if (t.Contains("YouTube Music")) music = true; else if (t.Contains("- YouTube")) video = true;
+                if (SpotifyTab(t, song)) web = true; else if (t.Contains("YouTube Music")) music = true; else if (t.Contains("- YouTube")) video = true;
                 return true;
             }, IntPtr.Zero);
+            if (web) return "Spotify";
             if (music) { ytApp = app; return "YouTube Music"; }
             if (app == ytApp && !video) return "YouTube Music";
             if (video) return "YouTube";
@@ -183,7 +184,39 @@ namespace Suttogas
             return l.Length > 0 && l.Length < 24 ? char.ToUpper(l[0]) + l.Substring(1) : "Music";
         }
 
-        static void LoadCover(Track t, IRandomAccessStreamReference r)
+        /// <summary>A Spotify webes lejátszója zene közben "cím • előadó" ablakcímet ír ki.</summary>
+        static bool SpotifyTab(string window, string song) { return !string.IsNullOrEmpty(song) && window.StartsWith(song + " \u2022 ", StringComparison.Ordinal); }
+
+        static IntPtr seen; static bool seenSpotify;
+        /// <summary>Melyik zenelejátszó van teljes képernyőn: 1 YouTube Music, 2 Spotify, 0 más.</summary>
+        public static int Player(IntPtr h, N.RECT r, Track t)
+        {
+            string s = N.Text(h); if (t == null) return 0; if (SpotifyTab(s, t.Title)) return 2; if (s.Contains("YouTube Music")) return 1;
+            if (h != seen) { seen = h; seenSpotify = ProcessName(h) == "spotify"; }
+            // A csak nagyra vett ablak kilóg a képernyőről, az igazi teljes képernyő pontosan akkora, mint a képernyő.
+            return seenSpotify && t.Source == "Spotify" && r.L == 0 && r.T == 0 ? 2 : 0;
+        }
+
+        /// <summary>A Spotify néha keretbe teszi a borítót, alá pedig a saját emblémáját. Ez csak a borítót hagyja meg.</summary>
+        public static byte[] Unframe(byte[] raw)
+        {
+            using (var ms = new MemoryStream(raw)) using (var img = new Bitmap(ms))
+            {
+                int w = img.Width, h = img.Height; Rectangle q; if (w < 60) return raw;
+                if (h > w * 1.08f) q = new Rectangle(0, 0, w, w); // álló kép: az embléma a borító alatt van
+                else
+                {
+                    if (w != h) return raw; var bg = img.GetPixel(1, 1); Func<int, int, bool> same = (x, y) => { var c = img.GetPixel(x, y); return bg.A < 16 ? c.A < 16 : Math.Abs(c.R - bg.R) + Math.Abs(c.G - bg.G) + Math.Abs(c.B - bg.B) < 18; };
+                    int side = w * 11 / 100; for (int y = 1; y < h - 1; y += 3) for (int x = 1; x < side - 3; x += 4) if (!same(x, y) || !same(w - 1 - x, y)) return raw;
+                    bool gap = false; for (int y = h * 78 / 100; y <= h * 84 / 100 && !gap; y++) { gap = true; for (int x = 1; x < w - 1 && gap; x += 2) gap = same(x, y); } if (!gap) return raw; // a borító és az embléma között üres sáv van
+                    bool mark = false; for (int y = h * 84 / 100; y < h - 1 && !mark; y += 2) for (int x = side; x < w - side && !mark; x += 2) mark = !same(x, y); if (!mark) return raw;
+                    q = new Rectangle(side, 0, w - 2 * side, w - 2 * side);
+                }
+                using (var c = img.Clone(q, PixelFormat.Format32bppArgb)) using (var o = new MemoryStream()) { c.Save(o, ImageFormat.Png); return o.ToArray(); }
+            }
+        }
+
+        static void LoadCover(Track t, IRandomAccessStreamReference r, bool spotify)
         {
             using (var st = Wait(r.OpenReadAsync()))
             {
@@ -194,7 +227,7 @@ namespace Suttogas
                     Wait(dr.LoadAsync((uint)st.Size));
                     dr.ReadBytes(bytes);
                 }
-                SetCover(t, bytes);
+                if (spotify) bytes = Unframe(bytes); SetCover(t, bytes); if (KeepRaw) t.Raw = bytes;
             }
         }
 

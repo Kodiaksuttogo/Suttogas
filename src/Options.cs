@@ -19,18 +19,18 @@ namespace Suttogas
         public static bool Clock, Hover, Intro;
         public static float Pulse, StripHeight, StripAlpha;
 
-        // Elrejthető elemek. 0..6 a panel gombjai, utána a fül és a panel részei.
-        public const int PillCover = 7, PillArtist = 8, PillBars = 9, PillEye = 10, Cover = 11, Controls = 12, Wave = 13, Source = 14, System = 15;
+        // Elrejthető elemek.
+        public const int PillCover = 0, PillBars = 1, Music = 2, Vol = 3, System = 4;
         static int off;
         public static bool Has(int part) { return (off & (1 << part)) == 0; }
-        public static void Show(int part, bool on) { off = on ? off & ~(1 << part) : off | (1 << part); Cfg.Set("rejtve", off); }
+        public static void Show(int part, bool on) { off = on ? off & ~(1 << part) : off | (1 << part); Cfg.Set("elrejtve", off); }
 
         public static void Load()
         {
             Tint = Math.Max(-1, Math.Min(Colors.Length - 1, Cfg.Int("szin", -1)));
             Size = Math.Max(0, Math.Min(2, Cfg.Int("meret", 1)));
             Clock = Cfg.On("ora", true); Hover = Cfg.On("ramutatas", true); Intro = Cfg.On("intro", true);
-            off = Cfg.Int("rejtve", 0);
+            off = Cfg.Int("elrejtve", 0);
             Dim = Pct("sotetites", 50, 20, 85);
             Pulse = Pct("utem", 100, 0, 100) / 100f; StripHeight = Pct("csik_magassag", 100, 20, 100) / 100f; StripAlpha = Pct("csik_latszik", 100, 20, 100) / 100f;
         }
@@ -45,7 +45,7 @@ namespace Suttogas
         [DllImport("user32")] static extern uint MapVirtualKeyW(uint c, uint t);
         [DllImport("user32")] public static extern short GetKeyState(int vk);
 
-        public class Bind { public string Id, Name; public int Mod, Vk; public bool Taken; public Action Run; }
+        public class Bind { public string Id, Key; public string Name { get { return L.T(Key); } } public int Mod, Vk; public bool Taken; public Action Run; }
         public static readonly List<Bind> All = new List<Bind>();
         static IntPtr hwnd;
 
@@ -53,7 +53,7 @@ namespace Suttogas
         {
             var p = Cfg.Str("gomb_" + id, mod + "+" + vk).Split('+'); int m, v;
             if (p.Length != 2 || !int.TryParse(p[0], out m) || !int.TryParse(p[1], out v)) { m = mod; v = vk; }
-            All.Add(new Bind { Id = id, Name = name, Mod = m, Vk = v, Run = run });
+            All.Add(new Bind { Id = id, Key = name, Mod = m, Vk = v, Run = run });
         }
         public static void Register(IntPtr h)
         {
@@ -74,7 +74,15 @@ namespace Suttogas
             if ((mod & 11) != 0) return false;
             return vk == 4 || vk == 8 || vk == 9 || vk == 13 || vk == 0x20 || vk >= 0x21 && vk <= 0x28 || vk == 0x2E || vk >= 0x30 && vk <= 0x5A || vk >= 0x60 && vk <= 0x6F || vk >= 0xBA && vk <= 0xE2;
         }
-        public static void Unregister() { MouseKeys.Stop(); for (int i = 0; i < All.Count; i++) N.UnregisterHotKey(hwnd, 100 + i); }
+        // ---------- hangerőgombok: a fül mutatja a szintet a Windows ablaka helyett ----------
+        public const int VolUp = 90, VolDown = 91, VolMute = 92; static bool vol;
+        public static void Volume(bool on)
+        {
+            if (on == vol || hwnd == IntPtr.Zero) return; vol = on;
+            if (!on) { for (int i = VolUp; i <= VolMute; i++) N.UnregisterHotKey(hwnd, i); return; }
+            N.RegisterHotKey(hwnd, VolUp, 0, 0xAF); N.RegisterHotKey(hwnd, VolDown, 0, 0xAE); N.RegisterHotKey(hwnd, VolMute, 0x4000, 0xAD);
+        }
+        public static void Unregister() { Volume(false); MouseKeys.Stop(); for (int i = 0; i < All.Count; i++) N.UnregisterHotKey(hwnd, 100 + i); }
         public static void Fire(int id) { id -= 100; if (id >= 0 && id < All.Count) All[id].Run(); }
 
         /// <summary>Üres szöveg, ha sikerült, különben az ok.</summary>
@@ -82,10 +90,10 @@ namespace Suttogas
         {
             if (vk != 0)
             {
-                foreach (var o in All) if (o != b && o.Vk == vk && o.Mod == mod) return "Already used for: " + o.Name;
+                foreach (var o in All) if (o != b && o.Vk == vk && o.Mod == mod) return L.F("Already used for: {0}", o.Name);
                 if (!IsMouse(vk))
                 {
-                    if (!N.RegisterHotKey(hwnd, 99, (uint)mod | 0x4000, (uint)vk)) return "Windows or another app already uses this shortcut.";
+                    if (!N.RegisterHotKey(hwnd, 99, (uint)mod | 0x4000, (uint)vk)) return L.T("Windows or another app already uses this shortcut.");
                     N.UnregisterHotKey(hwnd, 99);
                 }
             }
@@ -119,9 +127,9 @@ namespace Suttogas
             var s = new StringBuilder();
             if ((mod & 2) != 0) s.Append("Ctrl+"); if ((mod & 8) != 0) s.Append("Win+"); if ((mod & 1) != 0) s.Append("Alt+"); if ((mod & 4) != 0) s.Append("Shift+");
             if (vk == 0) return s.ToString().TrimEnd('+');
-            if (vk == 0x20) return s.Append("Space").ToString();
+            if (vk == 0x20) return s.Append(L.T("Space")).ToString();
             if (vk >= 0x70 && vk <= 0x87) return s.Append("F" + (vk - 0x6F)).ToString();
-            string fixedName = Special(vk); if (fixedName != null) return s.Append(fixedName).ToString();
+            string fixedName = Special(vk); if (fixedName != null) return s.Append(L.T(fixedName)).ToString();
             int scan = (int)MapVirtualKeyW((uint)vk, 0) << 16;
             if (vk >= 0x21 && vk <= 0x2E || vk == 0x6F || vk == 0x5D || vk == 0x90) scan |= 1 << 24; // nyilak, Home, End…
             var n = new StringBuilder(40);

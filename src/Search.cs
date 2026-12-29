@@ -25,10 +25,13 @@ namespace Suttogas
 
     class Item
     {
-        public string Name, Key, Id, Kind; public IntPtr Hwnd; public Bitmap Icon; public bool IconTried, Clip; public byte[] Png; public long Stamp;
+        public string Name, Key, Alias, Id, Kind, Glyph, Path, Ask; public bool Value; /* számolás vagy mértékváltás eredménye */ public IntPtr Hwnd; public Bitmap Icon; public bool IconTried, Clip; public byte[] Png; public long Stamp; public Action Run; public Memo Memo;
     }
 
-    /// <summary>Kereső: nyitott ablakok, telepített appok, gyors számolás, és a jobb szélső ikonnal a vágólap előzményei. Bezárva semmit nem tart a memóriában.</summary>
+    /// <summary>
+    /// A parancsközpont: nyitott ablakok, appok, fájlok, számolás, mértékváltás és parancsok egy mezőben; mellette a vágólap és a jegyzetek lapja.
+    /// Bezárva semmit nem tart a memóriában.
+    /// </summary>
     class Search
     {
         [DllImport("shell32", CharSet = CharSet.Unicode, PreserveSig = true)]
@@ -41,53 +44,43 @@ namespace Suttogas
         [DllImport("kernel32")] static extern IntPtr GlobalLock(IntPtr h);
         [DllImport("kernel32")] static extern bool GlobalUnlock(IntPtr h);
 
-        const float WW = 580, Row = 46, Head = 60, BtnX = WW - 50, BtnW = 38, TextR = BtnX - 10; const int Max = 7;
-        readonly float S; readonly Rhythm rh; readonly Layer win;
-        string q = ""; int at, mark; /* kurzor és a kijelölés másik vége */ int sel; bool open, dirty; float vis; Spring height;
-        volatile List<Item> apps; readonly List<Item> windows = new List<Item>(); readonly List<Item> hits = new List<Item>();
-        List<Item> appsSeen; bool clips, hot; volatile bool loading;
+        const float WW = 640, Row = 46, Head = 62, M = 24, TabX = WW - 122, TextX = 58; const int Max = 8, Long = 300; const int IdTab = 10, IdRow = 100;
+        static readonly string[] Tabs = { "\uE721", "\uE77F", "\uE70B" }, Asks = { "Search, calculate or type a command", "Search what you copied", "Write a note, or: remind 20m tea" };
+        readonly float S; readonly Rhythm rh; readonly Layer win; readonly Ink ink;
+        string q = ""; int at, mark; /* kurzor és a kijelölés másik vége */ int sel, tab; bool open, dirty; float vis; Spring height, bar;
+        volatile List<Item> apps; readonly List<Item> windows = new List<Item>(); readonly List<Item> hits = new List<Item>(); Item armed;
+        List<Item> appsSeen, filesSeen; volatile bool loading; string note = ""; int noteUntil;
         public Action<string> OnCopied;
-        readonly SolidBrush br = new SolidBrush(Color.White); readonly GraphicsPath path = new GraphicsPath();
-        readonly Font fInput = new Font("Segoe UI Variable Display", 21, GraphicsUnit.Pixel), fRow = new Font("Segoe UI Variable Text", 14, GraphicsUnit.Pixel),
-            fKind = new Font("Segoe UI Variable Small", 11.5f, GraphicsUnit.Pixel), fIcon = new Font("Segoe Fluent Icons", 18, GraphicsUnit.Pixel);
-        readonly StringFormat left, right, center; readonly Smooth text;
 
         public Search(float s, Rhythm r)
         {
-            S = s; rh = r; text = new Smooth(s); Clips.Scale = s; Clips.Changed = () => { if (open && clips) { Filter(); sel = 0; dirty = true; } };
-            left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces };
-            right = new StringFormat(left) { Alignment = StringAlignment.Far }; center = new StringFormat(left) { Alignment = StringAlignment.Center };
-            int w = (int)((WW + 20) * S), h = (int)((Head + Max * Row + 28) * S);
-            win = new Layer("Suttogás Search", N.EX_TOP, (N.GetSystemMetrics(0) - w) / 2, (int)(N.GetSystemMetrics(1) * 0.2f), w, h, false);
-            win.Handler = Message;
+            S = s; rh = r; Clips.Scale = s; Clips.Changed = () => { if (open && tab == 1) { Filter(); sel = Math.Min(sel, Math.Max(0, hits.Count - 1)); dirty = true; } };
+            int w = (int)((WW + 2 * M) * S), h = (int)((Head + Max * Row + 46 + 2 * M) * S);
+            win = new Layer("Suttogás Search", N.EX_TOP, (N.GetSystemMetrics(0) - w) / 2, (int)(N.GetSystemMetrics(1) * 0.18f), w, h, false, true); win.Handler = Message; ink = new Ink(win, S);
         }
 
         public bool IsOpen { get { return open; } }
-        public bool Busy { get { return dirty || !height.Rest || (open ? vis < 1 : vis > 0) || (open && apps != appsSeen) || (open && IconsLeft()); } }
+        public bool Busy { get { return dirty || !height.Rest || !bar.Rest || ink.Warm || (open ? vis < 1 : vis > 0) || (open && (apps != appsSeen || Files.Found != filesSeen || IconsLeft() || noteUntil != 0 && Environment.TickCount - noteUntil > 0)); } }
 
-        /// <param name="clipboard">Igaz: a vágólap előzményeit mutatja ablakok és appok helyett.</param>
-        public void Toggle(bool clipboard)
+        public void Toggle(bool clipboard) { Toggle(clipboard ? 1 : 0); }
+        /// <param name="t">0: kereső, 1: vágólap, 2: jegyzetek</param>
+        public void Toggle(int t)
         {
-            if (open) { Close(); return; }
-            q = ""; at = mark = 0; open = true; hot = false;
-            Mode(clipboard); height.Set(Target());
-            win.Alloc(); Draw();
+            if (open) { if (t != tab) Mode(t); else Close(); return; }
+            q = ""; at = mark = 0; open = true; armed = null; note = ""; noteUntil = 0; int sw = N.GetSystemMetrics(0); N.SetWindowPos(win.Hwnd, IntPtr.Zero, (sw - win.W) / 2, (int)(N.GetSystemMetrics(1) * 0.18f), 0, 0, N.SWP_NOSIZE | N.SWP_NOACT | 4);
+            Mode(t); height.Set(Target()); bar.Set(0); win.Alloc(); Draw();
             N.ShowWindow(win.Hwnd, 5); N.SetForegroundWindow(win.Hwnd);
         }
-
-        /// <summary>Átváltás a kereső és a vágólap között; a beírt szöveg megmarad.</summary>
-        void Mode(bool clipboard)
+        /// <summary>Átváltás a lapok között; a beírt szöveg megmarad.</summary>
+        void Mode(int t)
         {
-            clips = clipboard; sel = 0; dirty = true;
-            if (!clips) ListWindows();
-            if (!clips && apps == null && !loading) { loading = true; var t = new Thread(LoadApps) { IsBackground = true }; t.SetApartmentState(ApartmentState.STA); t.Start(); }
+            tab = t; sel = 0; armed = null; dirty = true;
+            if (tab == 0) { ListWindows(); if (apps == null && !loading) { loading = true; var th = new Thread(LoadApps) { IsBackground = true }; th.SetApartmentState(ApartmentState.STA); th.Start(); } }
             Filter();
         }
-
-        public void Close() { open = false; dirty = true; }
-
-        float Target() { return Head + (hits.Count > 0 ? hits.Count * Row + 10 : q.Length > 0 || clips ? 40 : 0); }
-
+        public void Close() { open = false; dirty = true; Files.Drop(); }
+        string Foot { get { return noteUntil != 0 ? note : hits.Count == 0 ? "" : tab == 1 ? L.T("Enter to copy     Delete to remove") : tab == 2 ? L.T(hits[0].Memo == null && hits.Count == 1 ? "Enter to save" : "Enter to save or copy     Delete to remove     Ctrl+Z to undo") : ""; } }
+        float Target() { return Head + (hits.Count > 0 ? hits.Count * Row + 10 : q.Length > 0 || tab > 0 ? 40 : 0) + (Foot != "" ? 26 : 0); }
         void ListWindows()
         {
             windows.Clear(); uint me = (uint)Process.GetCurrentProcess().Id;
@@ -98,12 +91,13 @@ namespace Suttogas
                 N.GetWindowThreadProcessId(h, out pid); if (pid == me) return true;
                 if (N.DwmGetWindowAttribute(h, 14, out cloak, 4) == 0 && cloak != 0) return true;
                 string t = N.Text(h); if (t.Length == 0 || N.Class(h) == "Progman") return true;
-                windows.Add(new Item { Name = t, Key = Fold(t), Hwnd = h, Kind = "Open" });
+                windows.Add(new Item { Name = t, Key = Fold(t), Hwnd = h, Kind = L.T("Open#window") });
                 return true;
             }, IntPtr.Zero);
         }
 
-        void LoadApps()
+        void LoadApps() { try { ReadApps(); } catch (Exception) { apps = apps ?? new List<Item>(); } finally { loading = false; } }
+        void ReadApps()
         {
             var list = new List<Item>(); object o;
             var iid = typeof(IShellItem).GUID;
@@ -116,13 +110,13 @@ namespace Suttogas
                     while (en.Next(1, out it, out got) == 0 && got == 1)
                     {
                         string n, id; it.GetDisplayName(0, out n); it.GetDisplayName(0x80018001, out id);
-                        if (!string.IsNullOrEmpty(n) && !string.IsNullOrEmpty(id)) list.Add(new Item { Name = n, Key = Fold(n), Id = id, Kind = "App" });
+                        if (!string.IsNullOrEmpty(n) && !string.IsNullOrEmpty(id)) list.Add(new Item { Name = n, Key = Fold(n), Id = id, Kind = L.T("App#kind") });
                         Marshal.ReleaseComObject(it);
                     }
                     Marshal.ReleaseComObject(en);
                 }
             }
-            apps = list; loading = false;
+            apps = list;
         }
 
         public static string Fold(string s)
@@ -132,43 +126,93 @@ namespace Suttogas
             return b.ToString();
         }
 
-        static int Score(string key, string f)
+        /// <summary>100 körül: így kezdődik, 70: egy szava így kezdődik, 60: minden szó megvan más sorrendben, 30: valahol benne van, -1: nincs benne.</summary>
+        public static int Score(string key, string f)
         {
-            int i = key.IndexOf(f, StringComparison.Ordinal);
-            if (i < 0) return -1;
-            return (i == 0 ? 100 : key[i - 1] == ' ' ? 70 : 30) - Math.Min(20, key.Length / 3);
+            int i = key.IndexOf(f, StringComparison.Ordinal), cut = Math.Min(20, key.Length / 3);
+            if (i >= 0) return (i == 0 ? (key.Length == f.Length || key[f.Length] == ' ' ? 108 : 100) : key[i - 1] == ' ' ? 70 : 30) - cut;
+            if (f.IndexOf(' ') < 0) return -1; bool starts = true, any = false;
+            foreach (var w in f.Split(' '))
+            {
+                if (w == "" || w == "a" || w == "an" || w == "the" || w == "my" || w == "to" || w == "az") continue; // "pick a color"
+                int p = key.IndexOf(w, StringComparison.Ordinal); if (p < 0) return -1; any = true; if (p > 0 && key.IndexOf(" " + w, StringComparison.Ordinal) < 0) starts = false;
+            }
+            return any ? (starts ? 60 : 32) - cut : -1;
         }
+        static Item Line(string glyph, string name, string kind, Action run) { return new Item { Glyph = glyph, Name = name, Key = "", Kind = kind, Run = run, IconTried = true }; }
+
+        /// <summary>Beírt utasítások: "timer 10", "volume 40", "note …", "remind 20m …".</summary>
+        Item Phrase(string raw)
+        {
+            string s = raw.Trim(); int sp = s.IndexOf(' '); if (sp < 0) return null; string verb = Fold(s.Substring(0, sp)), arg = s.Substring(sp + 1).Trim(); int n; if (arg == "") return null; bool num = int.TryParse(arg.TrimEnd('%', 'm').Trim(), out n);
+            if (Verb(verb, "Timer") && num && n >= 1 && n <= 600) return Line("\uE916", L.F("Start a {0} minute timer", n), L.T("Timer"), () => Program.Timer(n));
+            if ((verb == "vol" || Verb(verb, "Volume")) && num && n >= 0 && n <= 100) return Line("\uE767", L.F("Set volume to {0}%", n), L.T("Sound"), () => { Volume.Set(n / 100f); Program.Loud(); });
+            if (Verb(verb, "Note") || verb == "jegyzet") return Line("\uE70B", arg, L.T("Save note"), () => { Notes.Add(arg, DateTime.MinValue); Say(Kept(L.T("Note saved"))); });
+            if (Reminds(verb)) return Remind(arg) ?? Line("\uEA8F", L.T("Add a time, for example: remind 20m tea"), L.T("Reminder"), null);
+            return null;
+        }
+        Item Remind(string arg)
+        {
+            DateTime d; string rest; if (!Notes.Parse(arg, out d, out rest)) return null; if (rest == "") rest = L.T("Reminder");
+            return Line("\uEA8F", rest, Notes.When(d), () => { Notes.Add(rest, d); Say(Kept(L.F("Reminder set for {0}", Notes.When(d)))); });
+        }
+        /// <summary>Az utasítás szava angolul és a felület nyelvén is érthető.</summary>
+        static bool Verb(string word, string en) { return word == Fold(en) || word == Fold(L.T(en)); }
+        static bool Reminds(string word) { return Verb(word, "remind") || Verb(word, "Reminder") || word == "emlekeztess" || word == "emlekezteto"; }
+        static string Kept(string s) { return Notes.Saved ? s : L.T("Couldn't write notes.txt, so this won't survive a restart"); }
+        void Say(string s) { if (OnCopied != null) OnCopied(s); }
 
         void Filter()
         {
-            hits.Clear(); appsSeen = apps; string f = Fold(q.Trim());
-            if (clips) { foreach (var c in Clips.All) if (hits.Count < Max && (f.Length == 0 || c.Key.Contains(f))) hits.Add(c); return; }
+            hits.Clear(); appsSeen = apps; filesSeen = Files.Found; armed = null; string f = Fold(q.Trim());
+            if (tab == 1) { foreach (var c in Clips.All) if (hits.Count < Max && (f.Length == 0 || c.Key.Contains(f))) hits.Add(c); return; }
+            if (tab == 2)
+            {
+                if (f.Length > 0)
+                {
+                    string raw = q.Trim(), body = Regex(raw); var r = body != raw ? Remind(body) : null; hits.Add(r ?? Line("\uE710", raw, L.T("Save note"), () => { Notes.Add(raw, DateTime.MinValue); Say(Kept(L.T("Note saved"))); }));
+                }
+                foreach (var m in Notes.All) if (hits.Count < Max && (f.Length == 0 || Fold(m.Text).Contains(f))) hits.Add(new Item { Memo = m, Name = m.Text, Key = "", Id = m.Text, Glyph = m.Due != DateTime.MinValue ? "\uEA8F" : "\uE70B", Kind = m.Due != DateTime.MinValue ? Notes.When(m.Due) : m.Made.Date == DateTime.Today ? m.Made.ToString("HH:mm") : L.Date(m.Made), IconTried = true });
+                return;
+            }
             if (f.Length == 0) { for (int i = 0; i < windows.Count && i < Max; i++) hits.Add(windows[i]); return; }
-            double v;
-            if (Calc.Try(f, out v)) hits.Add(new Item { Name = v.ToString("#,0.######", CultureInfo.InvariantCulture).Replace(",", " "), Id = v.ToString("0.##########", CultureInfo.InvariantCulture), Kind = "Copy", IconTried = true });
-            var scored = new List<KeyValuePair<int, Item>>();
-            string recent = "|" + Cfg.Str("legutobbi", "") + "|";
+            Files.Ask(f); double v; string conv; var first = Phrase(q); if (first != null) hits.Add(first);
+            if (Calc.Try(f, out v)) hits.Add(new Item { Name = v.ToString("#,0.######", CultureInfo.InvariantCulture).Replace(",", " "), Id = v.ToString("0.##########", CultureInfo.InvariantCulture), Kind = L.T("Copy"), Value = true, Glyph = "\uE8EF", IconTried = true });
+            else if ((conv = Units.Try(q)) != null) hits.Add(new Item { Name = conv, Id = conv, Kind = L.T("Copy"), Value = true, Glyph = "\uE8EF", IconTried = true });
+            var scored = new List<KeyValuePair<int, Item>>(); string recent = "|" + Cfg.Str("legutobbi", "") + "|";
             foreach (var w in windows) { int s = Score(w.Key, f); if (s >= 0) scored.Add(new KeyValuePair<int, Item>(s + 8, w)); }
             if (apps != null) foreach (var a in apps) { int s = Score(a.Key, f); if (s >= 0) scored.Add(new KeyValuePair<int, Item>(s + (recent.Contains("|" + a.Id + "|") ? 25 : 0), a)); }
-            if (f.Length > 1) foreach (var c in Clips.All) { int s = Score(c.Key, f); if (s >= 0) scored.Add(new KeyValuePair<int, Item>(s - 15, c)); }
+            foreach (var c in Commands.All()) { int s = Score(c.Key, f); if (c.Alias != null) s = Math.Max(s, Score(c.Alias, f)); if (s >= 30) scored.Add(new KeyValuePair<int, Item>(s - (c.Ask != null && f.Length < 4 ? 40 : s >= 80 ? 4 : 14), c)); }
+            if (f.Length > 1) foreach (var c in Clips.All) { int s = Score(c.Key, f); if (s >= 0) scored.Add(new KeyValuePair<int, Item>(s - 45, c)); }
+            foreach (var c in Files.Found) { int s = Score(c.Key, f); if (s >= 0) scored.Add(new KeyValuePair<int, Item>(s - 30, c)); }
             scored.Sort((a, b) => b.Key != a.Key ? b.Key.CompareTo(a.Key) : string.CompareOrdinal(a.Value.Key, b.Value.Key));
-            foreach (var p in scored) { if (hits.Count >= Max) break; hits.Add(p.Value); }
+            foreach (var p in scored) { if (hits.Count >= Max - 1) break; hits.Add(p.Value); }
+            string web = q.Trim(); hits.Add(Line("\uE774", web, L.T("Search the web"), () => Commands.Web(web)));
         }
+        /// <summary>A jegyzetek lapján a "remind" szó utáni rész; ha nincs ott, maga a szöveg.</summary>
+        static string Regex(string s) { int i = s.IndexOf(' '); string v = i < 0 ? "" : Fold(s.Substring(0, i)); return Reminds(v) ? s.Substring(i + 1) : s; }
 
-        void Run(Item it)
+        void Run(Item it, bool folder = false)
         {
+            if (it.Ask != null && armed != it) { armed = it; dirty = true; return; }
+            if (it.Glyph != null && it.Run == null && it.Id == null) return;
+            if (tab == 2 && it.Run != null) { it.Run(); q = ""; at = mark = 0; sel = 0; Filter(); dirty = true; return; } // jegyzetnél nyitva marad, jöhet a következő
             Close();
-            if (it.Hwnd != IntPtr.Zero) { if (N.IsIconic(it.Hwnd)) N.ShowWindow(it.Hwnd, 9); N.SetForegroundWindow(it.Hwnd); }
-            else if (it.Clip || it.Kind == "Copy") { if ((it.Png != null ? Clips.CopyImage(win.Hwnd, it) : Copy(it.Id)) && OnCopied != null) OnCopied("Copied, press Ctrl+V to paste"); }
+            if (it.Run != null) it.Run();
+            else if (it.Hwnd != IntPtr.Zero) { if (N.IsIconic(it.Hwnd)) N.ShowWindow(it.Hwnd, 9); N.SetForegroundWindow(it.Hwnd); }
+            else if (it.Path != null) { if (folder) Commands.Open("explorer.exe", "/select,\"" + it.Path + "\""); else if (!Commands.Open(it.Path)) Say(L.T("Windows couldn't open that file")); }
+            else if (it.Clip || it.Value || it.Memo != null) { if (it.Png != null ? Clips.CopyImage(win.Hwnd, it) : Copy(it.Id)) Say(L.T("Copied, press Ctrl+V to paste")); }
             else
             {
                 var r = new List<string>(Cfg.Str("legutobbi", "").Split('|')); r.Remove(it.Id); r.Remove(""); r.Insert(0, it.Id); if (r.Count > 12) r.RemoveAt(12);
-                Cfg.Set("legutobbi", string.Join("|", r.ToArray()));
-                try { Process.Start("explorer.exe", "\"shell:AppsFolder\\" + it.Id + "\""); } catch (Exception) { }
+                Cfg.Set("legutobbi", string.Join("|", r.ToArray())); Commands.Open("explorer.exe", "\"shell:AppsFolder\\" + it.Id + "\"");
             }
         }
-
-        bool Copy(string s)
+        void Remove(Item it)
+        {
+            if (it.Memo != null) { Notes.Remove(it.Memo); Filter(); } else if (tab == 1) { Clips.All.Remove(it); Filter(); } else return; sel = Math.Min(sel, Math.Max(0, hits.Count - 1)); dirty = true;
+        }
+        public bool Copy(string s)
         {
             if (!OpenClipboard(win.Hwnd)) return false;
             EmptyClipboard(); bool ok = SetClipboardData(13, Marshal.StringToHGlobalUni(s)) != IntPtr.Zero; CloseClipboard();
@@ -181,34 +225,40 @@ namespace Suttogas
             {
                 case 0x6: if (((long)w & 0xFFFF) == 0 && open) Close(); return IntPtr.Zero;
                 case 0x102:
-                    char c = (char)(long)w;
-                    if (c == 8) { if (at == mark) mark = Math.Max(0, at - 1); Insert(""); }
+                    char c = (char)(long)w; if (!open) return IntPtr.Zero;
+                    if (c == 8) { if (at == mark) mark = Math.Max(0, at - (at > 1 && char.IsLowSurrogate(q[at - 1]) ? 2 : 1)); Insert(""); }
                     else if (c == 127) { if (at == mark) mark = Jump(-1); Insert(""); } // Ctrl+Backspace: egy szó
                     else if (c >= 32) Insert(c.ToString());
                     return IntPtr.Zero;
                 case 0x100:
-                    int k = (int)w;
-                    if (Edit(k, Keys.Mods())) return IntPtr.Zero;
-                    if (k == 27) Close();
-                    else if (k == 13 && sel < hits.Count) Run(hits[sel]);
-                    else if ((k == 40 || k == 9) && hits.Count > 0) { sel = (sel + 1) % hits.Count; dirty = true; }
-                    else if (k == 38 && hits.Count > 0) { sel = (sel + hits.Count - 1) % hits.Count; dirty = true; }
+                    int k = (int)w, mods = Keys.Mods(); if (!open) return IntPtr.Zero;
+                    if (k == 46 && at == q.Length && at == mark && sel < hits.Count && tab > 0) { Remove(hits[sel]); return IntPtr.Zero; }
+                    if (k == 'Z' && (mods & 11) == 2) { if (tab == 2 && Notes.Undo()) { Filter(); dirty = true; } return IntPtr.Zero; }
+                    if (k == 9) { Mode((tab + ((mods & 4) != 0 ? 2 : 1)) % 3); return IntPtr.Zero; }
+                    if (Edit(k, mods)) return IntPtr.Zero;
+                    if (k == 27) { if (armed != null) { armed = null; dirty = true; } else Close(); }
+                    else if (k == 13 && sel < hits.Count) Run(hits[sel], (mods & 2) != 0);
+                    else if (k == 40 && hits.Count > 0) { sel = (sel + 1) % hits.Count; armed = null; dirty = true; }
+                    else if (k == 38 && hits.Count > 0) { sel = (sel + hits.Count - 1) % hits.Count; armed = null; dirty = true; }
                     break;
-                case 0x200: { bool b = OnButton(l); if (b != hot) { hot = b; dirty = true; if (b) { var tr = new N.TRACK { size = Marshal.SizeOf(typeof(N.TRACK)), flags = 2, h = h }; N.TrackMouseEvent(ref tr); } } int r = RowAt(l); if (r >= 0 && r != sel) { sel = r; dirty = true; } return IntPtr.Zero; }
-                case 0x2A3: if (hot) { hot = false; dirty = true; } return IntPtr.Zero;
-                case 0x202: { if (OnButton(l)) { Mode(!clips); return IntPtr.Zero; } int r = RowAt(l); if (r >= 0) Run(hits[r]); return IntPtr.Zero; }
+                case 0x200:
+                {
+                    int id = ink.At(l); if (ink.Point(id)) { dirty = true; var tr = new N.TRACK { size = Marshal.SizeOf(typeof(N.TRACK)), flags = 2, h = h }; N.TrackMouseEvent(ref tr); }
+                    if (l != seen) { seen = l; if (id >= IdRow && id - IdRow != sel) { sel = id - IdRow; armed = null; dirty = true; } } return IntPtr.Zero; // álló egér alatt ne ugorjon el a kijelölés
+                }
+                case 0x2A3: if (ink.Point(-1)) dirty = true; return IntPtr.Zero;
+                case 0x202: { int id = ink.At(l); if (!open) return IntPtr.Zero; if (id >= IdTab && id < IdTab + 3) Mode(id - IdTab); else if (id >= IdRow && id - IdRow < hits.Count) Run(hits[id - IdRow], (Keys.Mods() & 2) != 0); return IntPtr.Zero; }
+                case 0x20A: if (hits.Count > 0) { sel = Math.Max(0, Math.Min(hits.Count - 1, sel + ((short)(((long)w >> 16) & 0xFFFF) > 0 ? -1 : 1))); armed = null; dirty = true; } return IntPtr.Zero;
             }
             return N.DefWindowProcW(h, m, w, l);
         }
+        IntPtr seen;
         /// <summary>A kijelölés helyére ír; üres szöveggel töröl.</summary>
         void Insert(string t)
         {
-            int a = Math.Min(at, mark), n = Math.Abs(at - mark);
-            t = t.Substring(0, Math.Min(t.Length, Math.Max(0, 60 - (q.Length - n))));
-            if (n == 0 && t.Length == 0) return;
+            int a = Math.Min(at, mark), n = Math.Abs(at - mark); t = t.Substring(0, Math.Min(t.Length, Math.Max(0, Long - (q.Length - n)))); if (n == 0 && t.Length == 0) return;
             q = q.Remove(a, n).Insert(a, t); at = mark = a + t.Length; sel = 0; Filter(); dirty = true;
-        }
-        /// <summary>Az előző vagy a következő szó határa.</summary>
+        }        /// <summary>Az előző vagy a következő szó határa.</summary>
         int Jump(int d)
         {
             int i = at;
@@ -236,16 +286,12 @@ namespace Suttogas
             {
                 IntPtr m = GetClipboardData(13), p = m == IntPtr.Zero ? m : GlobalLock(m); if (p == IntPtr.Zero) return "";
                 string t = Marshal.PtrToStringUni(p); GlobalUnlock(m); var b = new StringBuilder();
-                foreach (char c in t.Trim()) { if (b.Length == 60) break; b.Append(c < 32 ? ' ' : c); }
+                foreach (char c in t.Trim()) { if (b.Length == Long) break; b.Append(c < 32 ? ' ' : c); }
                 return b.ToString();
             }
             finally { CloseClipboard(); }
         }
-        float Width(int n) { return n == 0 ? 0 : text.Width(q.Substring(0, n), fInput, left); }
-
-        bool OnButton(IntPtr l) { float x = N.LoX(l) / S - 10, y = N.HiY(l) / S - 10; return x >= BtnX - 4 && x < WW && y >= 0 && y < Head; }
-        int RowAt(IntPtr l) { float y = N.HiY(l) / S - 10 - Head; int r = (int)(y / Row); return y >= 0 && r < hits.Count ? r : -1; }
-
+        float Width(int n) { return n == 0 ? 0 : ink.Width(q.Substring(0, n), Ui.Input); }
         bool IconsLeft() { foreach (var i in hits) if (!i.IconTried) return true; return false; }
 
         void LoadIcon(Item it)
@@ -255,81 +301,61 @@ namespace Suttogas
             {
                 if (it.Hwnd != IntPtr.Zero)
                 {
-                    IntPtr ic; N.SendMessageTimeoutW(it.Hwnd, 0x7F, (IntPtr)1, IntPtr.Zero, 2, 60, out ic);
-                    if (ic == IntPtr.Zero) ic = N.GetClassLongPtrW(it.Hwnd, -14);
-                    if (ic != IntPtr.Zero) using (var i = Icon.FromHandle(ic)) it.Icon = i.ToBitmap();
-                    return;
+                    IntPtr ic; N.SendMessageTimeoutW(it.Hwnd, 0x7F, (IntPtr)1, IntPtr.Zero, 2, 60, out ic); if (ic == IntPtr.Zero) ic = N.GetClassLongPtrW(it.Hwnd, -14);
+                    if (ic != IntPtr.Zero) using (var i = Icon.FromHandle(ic)) it.Icon = i.ToBitmap(); return;
                 }
-                it.Icon = ShellInfo.Icon("shell:AppsFolder\\" + it.Id, (int)(32 * S));
+                it.Icon = ShellInfo.Icon(it.Path ?? "shell:AppsFolder\\" + it.Id, (int)(32 * S));
             }
             catch (Exception) { }
         }
 
         public void Frame(float dt)
         {
-            dirty = false;
-            if (open && apps != appsSeen) Filter();
+            dirty = false; if (noteUntil != 0 && Environment.TickCount - noteUntil > 0) noteUntil = 0;
+            if (open && (apps != appsSeen || Files.Found != filesSeen)) { var was = sel < hits.Count ? hits[sel] : null; var ask = armed; Filter(); if (ask != null && hits.Contains(ask)) armed = ask; int i = was == null ? -1 : hits.IndexOf(was); if (i >= 0) sel = i; if (sel >= hits.Count) sel = Math.Max(0, hits.Count - 1); }
             if (open) { int n = 0; foreach (var i in hits) if (!i.IconTried) { LoadIcon(i); if (++n == 2) break; } }
-            height.T = Target(); height.Step(dt, 480, 40); if (height.Rest) height.Set(height.T);
-            vis = open ? Math.Min(1, vis + dt * 9) : Math.Max(0, vis - dt * 11);
+            height.T = Target(); height.Step(dt, 420, 36); if (height.Rest) height.Set(height.T); bar.T = sel; bar.Step(dt, 700, 48); if (Math.Abs(bar.T - bar.X) < .01f) bar.Set(bar.T); ink.Step(dt);
+            vis = open ? Math.Min(1, vis + dt * 7) : Math.Max(0, vis - dt * 11);
             if (!open && vis <= 0)
             {
-                N.ShowWindow(win.Hwnd, 0); win.Free(); text.Free();
-                hits.Clear(); windows.Clear(); apps = null; appsSeen = null;
-                GC.Collect(); return;
+                N.ShowWindow(win.Hwnd, 0); win.Free(); ink.Free(); hits.Clear(); windows.Clear(); apps = null; appsSeen = filesSeen = null; GC.Collect(); return;
             }
             Draw();
         }
 
-        static Color Tone(float a, Color c) { return Color.FromArgb((int)(255 * a), c); }
-        SolidBrush Ink(float a, Color c) { br.Color = Color.FromArgb((int)(255 * a), c); return br; }
-        void Round(float x, float y, float w, float h, float r)
-        {
-            float d = r * 2; path.Reset();
-            path.AddArc(x, y, d, d, 180, 90); path.AddArc(x + w - d, y, d, d, 270, 90); path.AddArc(x + w - d, y + h - d, d, d, 0, 90); path.AddArc(x, y + h - d, d, d, 90, 90); path.CloseFigure();
-        }
-
         void Draw()
         {
-            var g = win.G; var white = Color.White; g.ResetTransform(); g.ResetClip(); g.Clear(Color.Transparent); g.ScaleTransform(S, S);
-            g.TranslateTransform(10, 10 + (1 - vis) * -8);
-            float h = Math.Max(Head, height.X);
-            for (int i = 6; i >= 1; i--) { Round(-i, -i + 2, WW + 2 * i, h + 2 * i, 24 + i); g.FillPath(Ink(0.04f, Color.Black), path); }
-            Round(0, 0, WW, h, 24); g.FillPath(Ink(1, Color.FromArgb(14, 14, 17)), path);
-            using (var p = new Pen(Color.FromArgb(28, 255, 255, 255))) g.DrawPath(p, path);
-            g.SetClip(path);
-            text.Draw(g, "\uE721", fIcon, Tone(0.6f, white), new RectangleF(16, 0, 30, Head), center);
-            if (q.Length == 0) text.Draw(g, clips ? "Search what you copied" : "Search windows, apps or do math", fInput, Tone(0.42f, white), new RectangleF(58, 0, TextR - 58, Head), left);
-            float cx = 58 + Width(at), shift = Math.Max(0, cx - (TextR - 4)); // hosszú szövegnél a kurzorral együtt gördül
-            if (q.Length > 0)
+            var acc = Ui.Tone(rh.Accent); float ease = Ui.Out(vis), h = Math.Max(Head, height.X); ink.Begin(); ink.Shift(M, M - (1 - ease) * 10); var g = win.G;
+            ink.Glass(0, 0, WW, h, 26, 1, .3f, 1.3f); ink.Str(tab == 0 ? "\uE721" : Tabs[tab], Ui.Icon, .6f, 18, 0, 28, Head, Al.Center);
+            for (int i = 0; i < 3; i++) ink.Round(IdTab + i, Tabs[i], Ui.IconM, TabX + 16 + i * 38, Head / 2, 34, 1, 0, rh.Accent, tab == i ? .13f : 0);
+            float right = TabX - 14, cx = TextX + Width(at), shift = Math.Max(0, cx - (right - 4)); // hosszú szövegnél a kurzorral együtt gördül
+            if (q.Length == 0) ink.Str(L.T(Asks[tab]), Ui.Input, .42f, TextX, 0, right - TextX, Head);
+            else
             {
-                g.SetClip(new RectangleF(56, 0, TextR - 54, Head), CombineMode.Intersect);
-                if (at != mark) { float m = 58 + Width(mark); g.FillRectangle(Ink(0.35f, rh.Accent), Math.Min(cx, m) - shift, Head / 2 - 14, Math.Abs(m - cx), 28); }
-                text.Draw(g, q, fInput, Tone(1, white), new RectangleF(58 - shift, 0, 4000, Head), left);
-                g.SetClip(path);
+                ink.Clip(TextX - 2, 0, right - TextX + 4, Head);
+                if (at != mark) { float m = TextX + Width(mark); g.FillRectangle(ink.Of(.35f, acc), Math.Min(cx, m) - shift, Head / 2 - 13, Math.Abs(m - cx), 26); }
+                ink.Str(q, Ui.Input, 1, TextX - shift, 0, 6000, Head); ink.Unclip();
             }
-            g.FillRectangle(Ink(1, rh.Accent), cx - shift + (q.Length == 0 ? -4 : at == q.Length ? 2 : -1), Head / 2 - 12, 2, 24);
-            if (hot || clips) { Round(BtnX, (Head - BtnW) / 2, BtnW, BtnW, 12); g.FillPath(clips ? Ink(hot ? 0.32f : 0.22f, rh.Accent) : Ink(0.1f, white), path); }
-            text.Draw(g, "\uE77F", fIcon, clips ? Tone(1, rh.Accent) : Tone(hot ? 0.95f : 0.6f, white), new RectangleF(BtnX, 0, BtnW, Head), center);
-            if (hits.Count == 0 && (q.Length > 0 || clips))
-                text.Draw(g, clips ? (!Clips.On ? "Clipboard history is off. Turn it on in Settings, under Tools." : q.Length > 0 ? "Nothing you copied matches that." : "Nothing yet. Copy some text or an image and it shows up here.") : apps == null ? "Loading apps…" : "No matching window or app.", fRow, Tone(0.6f, white), new RectangleF(58, Head - 6, WW - 80, 30), left);
+            ink.Fill(cx - shift + (q.Length == 0 ? -4 : at == q.Length ? 2 : -1), Head / 2 - 11, 2, 22, 1, 1, acc);
+            ink.Clip(0, 0, WW, h - 2);
+            if (hits.Count == 0 && (q.Length > 0 || tab > 0))
+                ink.Str(L.T(tab == 1 ? (!Clips.On ? "Clipboard history is off. Turn it on in Settings, under Tools." : q.Length > 0 ? "Nothing you copied matches that." : "Nothing yet. Copy some text or an image and it shows up here.") : tab == 2 ? "No notes yet. Type one and press Enter." : "Loading apps…"), Ui.Row, .6f, TextX, Head - 6, WW - 80, 30);
+            if (hits.Count > 0) { if (armed != null && sel < hits.Count && hits[sel] == armed) ink.Fill(8, Head + bar.X * Row, WW - 16, Row, 15, .24f, Color.FromArgb(255, 90, 80)); else ink.Fill(8, Head + bar.X * Row, WW - 16, Row, 15, .1f); }
             for (int i = 0; i < hits.Count; i++)
             {
-                float y = Head + i * Row; var it = hits[i];
-                if (i == sel) { Round(8, y, WW - 16, Row, 14); g.FillPath(Ink(0.1f, white), path); }
-                if (it.Png != null) text.Draw(g, "\uE8B9", fIcon, Tone(0.7f, rh.Accent), new RectangleF(20, y + 11, 24, 24), center);
+                float y = Head + i * Row; var it = hits[i]; if (y > h) break; ink.Mark(IdRow + i, 8, y, WW - 16, Row); float tx = TextX;
+                if (it.Png != null) { ink.Str("\uE8B9", Ui.Icon, .75f, acc, 20, y + 11, 24, 24, Al.Center); g.DrawImage(it.Icon, tx, y + (Row - Clips.ThumbH) / 2, Clips.ThumbW, Clips.ThumbH); tx += Clips.ThumbW + 12; }
                 else if (it.Icon != null) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(it.Icon, 20, y + 11, 24, 24); }
-                else if (it.Clip) text.Draw(g, "\uE8C8", fIcon, Tone(0.7f, rh.Accent), new RectangleF(20, y + 11, 24, 24), center);
-                else { Round(20, y + 11, 24, 24, 7); g.FillPath(Ink(0.25f, rh.Accent), path); text.Draw(g, it.Kind == "Copy" ? "=" : it.Name.Substring(0, 1).ToUpper(), fRow, Tone(1, rh.Accent), new RectangleF(20, y + 11, 24, 24), center); }
-                float tx = 58; if (it.Png != null) { g.DrawImage(it.Icon, tx, y + (Row - Clips.ThumbH) / 2, Clips.ThumbW, Clips.ThumbH); tx += Clips.ThumbW + 12; }
-                text.Draw(g, it.Name, fRow, Tone(1, white), new RectangleF(tx, y, WW - tx - 96, Row), left);
-                text.Draw(g, it.Kind, fKind, Tone(i == sel ? 0.75f : 0.5f, white), new RectangleF(WW - 92, y, 72, Row), right);
+                else if (it.Clip) ink.Str("\uE8C8", Ui.Icon, .75f, acc, 20, y + 11, 24, 24, Al.Center);
+                else if (it.Glyph != null) ink.Str(it.Glyph, Ui.Icon, .85f, it == armed ? Ui.Fg : acc, 20, y + 11, 24, 24, Al.Center);
+                else { ink.Fill(20, y + 11, 24, 24, 8, .22f, acc); ink.Str(it.Name.Substring(0, 1).ToUpper(), Ui.Bold, 1, acc, 20, y + 11, 24, 24, Al.Center); }
+                string kind = it == armed ? L.T("Esc to cancel") : it.Kind; float kw = Math.Min(200, ink.Width(kind, Ui.Small) + 4); ink.Str(kind, Ui.Small, i == sel ? .75f : .5f, WW - 24 - kw, y, kw, Row, Al.Right);
+                ink.Str(it == armed ? it.Ask : it.Png != null ? L.T("Image") + "  " + it.Name : it.Name, Ui.Row, 1, tx, y, WW - tx - kw - 40, Row);
             }
-            g.ResetClip();
-            win.Present((byte)(255 * vis));
+            if (Foot != "") ink.Str(Foot, Ui.Small, .5f, TextX, h - 32, WW - TextX - 20, 22);
+            ink.Unclip(); ink.End(ease);
         }
     }
-
     /// <summary>Kis számológép: + - * / ^ % és zárójel.</summary>
     static class Calc
     {
